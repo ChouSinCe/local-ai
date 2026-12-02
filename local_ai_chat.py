@@ -1,0 +1,541 @@
+"""
+local_ai_chat.py - a Claude-style chat app for your local LM Studio models.
+
+One window to chat, paste screenshots, and attach images, videos, audio,
+PDF / Word / text files. Everything runs on this PC.
+
+Start:  double-click start_local_ai.bat   (or: python local_ai_chat.py)
+        run setup_local_ai.bat once to start it automatically (hidden) at Windows logon
+Opens:  http://localhost:8765
+
+Updates: Settings -> Check for updates downloads the latest files from
+         github.com/ChouSinCe/local-ai and restarts itself (also checked at startup).
+
+Needs in the same folder: read_video.py and chat_ui.html
+Needs: LM Studio server on port 1234, ffmpeg (video/audio),
+       optional: pip install faster-whisper pypdf python-docx
+"""
+
+import argparse
+import base64
+import json
+import os
+import py_compile
+import shutil
+import sys
+import subprocess
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote
+
+import read_video as rv
+
+PORT = 8765
+HERE = Path(__file__).resolve().parent
+API = rv.DEFAULT_API
+UPDATE_URL = os.environ.get("LOCALAI_UPDATE_URL", "https://raw.githubusercontent.com/ChouSinCe/local-ai/main/")
+LOG = HERE / "local_ai.log"
+JOBS = {}
+GENS = {}   # answers being generated - kept on the PC so a phone can lock / reconnect
+
+
+def generate(gen, body):
+    """Stream the answer from LM Studio into GENS on the PC, independent of the browser."""
+    body["stream"] = True
+    req = urllib.request.Request(f"{API}/chat/completions", data=json.dumps(body).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as up:
+            for raw in up:
+                if gen["stop"]:
+                    break
+                line = raw.decode("utf-8", "replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    continue
+                try:
+                    j = json.loads(data)
+                except ValueError:
+                    continue
+                if j.get("error"):
+                    err = j["error"]
+                    gen["error"] = err if isinstance(err, str) else err.get("message", str(err))
+                    break
+                delta = (j.get("choices") or [{}])[0].get("delta") or {}
+                r = delta.get("reasoning_content") or delta.get("reasoning")
+                if r:
+                    gen["reasoning"] += r
+                    gen["tokens"] += 1
+                if delta.get("content"):
+                    gen["text"] += delta["content"]
+                    gen["tokens"] += 1
+    except urllib.error.HTTPError as e:
+        gen["error"] = f"LM Studio error {e.code}: {e.read().decode('utf-8', 'replace')[:500]}"
+    except Exception as e:  # noqa
+        gen["error"] = f"Cannot reach LM Studio at {API}: {e}"
+    finally:
+        gen["done"] = True
+        gen["finished"] = time.time()
+        # forget answers older than 6 hours
+        for k in [k for k, g in GENS.items() if g.get("finished") and time.time() - g["finished"] > 21600]:
+            GENS.pop(k, None)
+MEDIA_LOCK = threading.Lock()  # one video/audio at a time
+
+
+# ---------------- logging / version / self-update ----------------
+
+def log(msg):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg)
+    print(line, flush=True)
+    try:
+        if LOG.exists() and LOG.stat().st_size > 2_000_000:
+            LOG.replace(LOG.with_suffix(".old.log"))
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def local_version():
+    try:
+        return (HERE / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return "unknown"
+
+
+def fetch(url, timeout=20):
+    req = urllib.request.Request(url + ("&" if "?" in url else "?") + f"t={int(time.time())}",
+                                 headers={"Cache-Control": "no-cache", "User-Agent": "LocalAI-updater"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def check_update():
+    """Return {current, latest, available, files} from GitHub (raises on network error)."""
+    manifest = json.loads(fetch(UPDATE_URL + "files.json"))
+    cur = local_version()
+    return {"current": cur, "latest": manifest.get("version", "?"), "notes": manifest.get("notes", ""),
+            "available": manifest.get("version") not in (None, cur), "files": manifest.get("files", [])}
+
+
+def apply_update():
+    """Download every file listed in files.json, check them, back up the current ones, replace."""
+    info = check_update()
+    if not info["available"]:
+        return {"updated": False, "message": f"Already up to date ({info['current']})."}
+    staged = {}
+    for name in info["files"]:
+        if "/" in name or "\\" in name or name.startswith("."):
+            raise RuntimeError(f"Refusing unsafe file name in manifest: {name}")
+        data = fetch(UPDATE_URL + name)
+        if not data:
+            raise RuntimeError(f"Downloaded file is empty: {name}")
+        staged[name] = data
+    tmp = Path(tempfile.mkdtemp(prefix="lai_upd_"))
+    try:
+        for name, data in staged.items():          # refuse to install Python that does not compile
+            (tmp / name).write_bytes(data)
+            if name.endswith(".py"):
+                py_compile.compile(str(tmp / name), doraise=True)
+        backup = HERE / "backup" / time.strftime("%Y%m%d-%H%M%S")
+        backup.mkdir(parents=True, exist_ok=True)
+        for name in list(staged) + ["VERSION"]:
+            if (HERE / name).exists():
+                shutil.copy2(HERE / name, backup / name)
+        for name in staged:
+            shutil.copy2(tmp / name, HERE / name)
+        (HERE / "VERSION").write_text(info["latest"], encoding="utf-8")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    log(f"Updated {info['current']} -> {info['latest']} ({len(staged)} files)")
+    return {"updated": True, "message": f"Updated to {info['latest']}.", "from": info["current"],
+            "to": info["latest"]}
+
+
+def relaunch(delay=1.0):
+    """Start a fresh copy of Local AI (in the background) and end this one."""
+    def go():
+        time.sleep(delay)
+        exe = sys.executable
+        pyw = Path(exe).with_name("pythonw.exe")
+        if pyw.exists():
+            exe = str(pyw)
+        args = [exe, str(HERE / "local_ai_chat.py"), "--background", "--wait-port", "--no-update-check"]
+        flags = 0
+        if os.name == "nt":
+            flags = 0x00000008 | 0x00000200          # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            try:
+                subprocess.Popen(args, cwd=str(HERE), creationflags=flags | 0x01000000)  # + BREAKAWAY_FROM_JOB
+            except OSError:
+                subprocess.Popen(args, cwd=str(HERE), creationflags=flags)
+        else:
+            subprocess.Popen(args, cwd=str(HERE), start_new_session=True)
+        log("Restarting…")
+        os._exit(0)
+    threading.Thread(target=go, daemon=True).start()
+
+
+def startup_update_check():
+    """At startup: if GitHub has a newer version, install it and restart once."""
+    try:
+        info = check_update()
+        if info["available"]:
+            log(f"Update available at startup: {info['current']} -> {info['latest']}")
+            apply_update()
+            relaunch(0.5)
+        else:
+            log(f"Up to date ({info['current']})")
+    except Exception as e:  # noqa - offline, GitHub down... just keep running
+        log(f"Update check skipped: {e}")
+
+
+# ---------------- media (video / audio) ----------------
+
+def probe_streams(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json",
+                        "-show_format", "-show_streams", str(path)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        raise rv.VideoError(f"Cannot read file: {r.stderr.strip()[:300]}")
+    info = json.loads(r.stdout)
+    streams = info.get("streams", [])
+    duration = float(info.get("format", {}).get("duration", 0) or 0)
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    has_video = any(s.get("codec_type") == "video" and
+                    not s.get("disposition", {}).get("attached_pic") for s in streams)
+    return duration, has_audio, has_video
+
+
+def media_job(job, path, opts):
+    with MEDIA_LOCK:
+        job["status"] = "running"
+        rv.LOG = lambda m: job["log"].append(m.strip())
+        try:
+            if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
+                raise rv.VideoError("ffmpeg is not installed. Run: winget install Gyan.FFmpeg, then restart.")
+            duration, has_audio, has_video = probe_streams(path)
+            job["duration"] = rv.fmt_time(duration)
+            job["kind"] = "video" if has_video else "audio"
+            n_frames = max(1, min(int(opts.get("frames") or 12), 64))
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                frames = []
+                if has_video:
+                    job["log"].append("Extracting frames")
+                    frames = rv.extract_frames(path, duration, n_frames, 768, tmp)
+                    job["thumbs"] = ["data:image/jpeg;base64," + base64.b64encode(p.read_bytes()).decode()
+                                     for _, p in frames]
+                    job["times"] = [rv.fmt_time(t) for t, _ in frames]
+                if has_audio and not opts.get("noAudio"):
+                    job["log"].append("Transcribing speech")
+                    job["transcript"] = rv.transcribe(path, tmp, opts.get("whisper") or "small",
+                                                      opts.get("language") or None)
+                if frames:
+                    job["log"].append(f"Looking at {len(frames)} frames")
+                    job["visual"] = rv.describe_frames(API, opts.get("vision") or rv.DEFAULT_VISION,
+                                                       frames, 4)
+            job["status"] = "done"
+        except rv.VideoError as e:
+            job["error"], job["status"] = str(e), "error"
+        except Exception as e:  # noqa
+            job["error"], job["status"] = f"{e}\n{traceback.format_exc(limit=2)}", "error"
+        finally:
+            rv.LOG = print
+            try:
+                Path(path).unlink()
+                Path(path).parent.rmdir()
+            except OSError:
+                pass
+
+
+# ---------------- documents ----------------
+
+def extract_doc(path):
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            raise rv.VideoError("To read PDFs run: pip install pypdf  (then restart)")
+        reader = PdfReader(str(path))
+        pages = [f"--- page {i + 1} ---\n{(p.extract_text() or '').strip()}" for i, p in enumerate(reader.pages)]
+        text = "\n\n".join(pages).strip()
+        if len(text.replace("-", "").replace("page", "").strip()) < 20:
+            raise rv.VideoError("This PDF has no text layer (scanned). Take screenshots of the pages and attach them as images instead.")
+        return text
+    if ext == ".docx":
+        try:
+            import docx
+        except ImportError:
+            raise rv.VideoError("To read Word files run: pip install python-docx  (then restart)")
+        d = docx.Document(str(path))
+        parts = [p.text for p in d.paragraphs if p.text.strip()]
+        for t in d.tables:
+            for row in t.rows:
+                parts.append(" | ".join(c.text.strip() for c in row.cells))
+        return "\n".join(parts)
+    raise rv.VideoError(f"Unsupported document type: {ext}")
+
+
+# ---------------- Word export ----------------
+
+def build_docx(data):
+    try:
+        import docx
+        from docx.shared import Inches, Pt, RGBColor
+    except ImportError:
+        raise rv.VideoError("To export Word files run: pip install python-docx  (then restart)")
+    import io
+    d = docx.Document()
+    st = d.styles["Normal"]
+    st.font.name, st.font.size = "Calibri", Pt(11)
+    title = (data.get("title") or "Document").strip()
+    d.add_heading(title, level=0)
+    if data.get("subtitle"):
+        p = d.add_paragraph(data["subtitle"])
+        p.runs[0].font.color.rgb = RGBColor(0x70, 0x70, 0x70)
+    for b in data.get("blocks", []):
+        t = b.get("t")
+        text = (b.get("text") or "").strip()
+        if t == "h":
+            d.add_heading(text, level=min(max(int(b.get("level", 2)), 1), 3))
+        elif t == "p" and text:
+            d.add_paragraph(text)
+        elif t == "li" and text:
+            d.add_paragraph(text, style="List Number" if b.get("ordered") else "List Bullet")
+        elif t == "code" and text:
+            p = d.add_paragraph()
+            r = p.add_run(text)
+            r.font.name, r.font.size = "Consolas", Pt(9.5)
+        elif t == "table" and b.get("rows"):
+            rows = b["rows"]
+            cols = max(len(r) for r in rows)
+            tbl = d.add_table(rows=len(rows), cols=cols)
+            tbl.style = "Table Grid"
+            for i, row in enumerate(rows):
+                for j in range(cols):
+                    cell = tbl.cell(i, j)
+                    cell.text = row[j] if j < len(row) else ""
+                    if i == 0:
+                        for r in cell.paragraphs[0].runs:
+                            r.bold = True
+            d.add_paragraph()
+        elif t == "img" and str(b.get("src", "")).startswith("data:image"):
+            raw = base64.b64decode(b["src"].split(",", 1)[1])
+            d.add_picture(io.BytesIO(raw), width=Inches(6))
+            if b.get("caption"):
+                cp = d.add_paragraph(b["caption"])
+                cp.runs[0].italic = True
+                cp.runs[0].font.size = Pt(9)
+                cp.runs[0].font.color.rgb = RGBColor(0x70, 0x70, 0x70)
+    out = io.BytesIO()
+    d.save(out)
+    return out.getvalue()
+
+
+# ---------------- HTTP ----------------
+
+def save_upload(handler):
+    name = Path(unquote(handler.headers.get("X-Filename", "file"))).name or "file"
+    length = int(handler.headers.get("Content-Length", 0))
+    tmpdir = Path(tempfile.mkdtemp(prefix="lai_"))
+    path = tmpdir / name
+    remaining = length
+    with open(path, "wb") as f:
+        while remaining > 0:
+            chunk = handler.rfile.read(min(1 << 20, remaining))
+            if not chunk:
+                break
+            f.write(chunk)
+            remaining -= len(chunk)
+    return name, path
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_json(self):
+        n = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(n) or b"{}")
+
+    # ----- GET -----
+    def do_GET(self):
+        if self.path in ("/", "/index.html"):
+            return self.send(200, (HERE / "chat_ui.html").read_bytes(), "text/html; charset=utf-8")
+        if self.path == "/api/models":
+            try:
+                with urllib.request.urlopen(f"{API}/models", timeout=5) as r:
+                    ids = [m["id"] for m in json.loads(r.read()).get("data", []) if "embed" not in m["id"]]
+                return self.send(200, {"ok": True, "models": ids})
+            except Exception as e:
+                return self.send(200, {"ok": False, "error": str(e), "models": []})
+        if self.path == "/api/version":
+            return self.send(200, {"version": local_version()})
+        if self.path == "/api/update/check":
+            try:
+                info = check_update()
+                info.pop("files", None)
+                return self.send(200, {"ok": True, **info})
+            except Exception as e:  # noqa
+                return self.send(200, {"ok": False, "error": f"Cannot reach GitHub: {e}", "current": local_version()})
+        if self.path.startswith("/api/gen/"):
+            gen = GENS.get(self.path.rsplit("/", 1)[-1])
+            if not gen:
+                return self.send(404, {"error": "This answer is no longer on the PC (Local AI was restarted)."})
+            return self.send(200, {k: gen[k] for k in ("text", "reasoning", "tokens", "done", "error")})
+        if self.path.startswith("/api/job/"):
+            job = JOBS.get(self.path.rsplit("/", 1)[-1])
+            return self.send(200 if job else 404, job or {"error": "unknown job"})
+        self.send(404, {"error": "not found"})
+
+    # ----- POST -----
+    def do_POST(self):
+        if self.path == "/api/update/apply":
+            try:
+                res = apply_update()
+            except Exception as e:  # noqa
+                log(f"Update failed: {e}")
+                return self.send(200, {"ok": False, "error": f"Update failed, nothing was changed: {e}"})
+            self.send(200, {"ok": True, **res})
+            if res.get("updated"):
+                relaunch()
+            return
+        if self.path == "/api/restart":
+            self.send(200, {"ok": True})
+            relaunch()
+            return
+        if self.path == "/api/stop":
+            self.send(200, {"ok": True})
+            log("Stopped from the app")
+            threading.Timer(0.5, lambda: os._exit(0)).start()
+            return
+        if self.path == "/api/chat":
+            body = self.read_json()
+            gid = uuid.uuid4().hex[:12]
+            GENS[gid] = {"text": "", "reasoning": "", "tokens": 0, "done": False, "error": "", "stop": False}
+            threading.Thread(target=generate, args=(GENS[gid], body), daemon=True).start()
+            return self.send(200, {"id": gid})
+        if self.path.startswith("/api/gen/") and self.path.endswith("/stop"):
+            gen = GENS.get(self.path.split("/")[3])
+            if gen:
+                gen["stop"] = True
+            return self.send(200, {"ok": True})
+        if self.path == "/api/media":
+            opts = json.loads(unquote(self.headers.get("X-Options", "%7B%7D")) or "{}")
+            name, path = save_upload(self)
+            jid = uuid.uuid4().hex[:10]
+            JOBS[jid] = {"id": jid, "name": name, "status": "queued", "log": [], "thumbs": [], "times": [],
+                         "visual": "", "transcript": "", "error": "", "duration": "", "kind": ""}
+            threading.Thread(target=media_job, args=(JOBS[jid], path, opts), daemon=True).start()
+            return self.send(200, {"id": jid})
+        if self.path == "/api/docx":
+            try:
+                data = self.read_json()
+                return self.send(200, build_docx(data),
+                                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            except rv.VideoError as e:
+                return self.send(400, {"error": str(e)})
+            except Exception as e:  # noqa
+                return self.send(500, {"error": f"Could not build Word file: {e}"})
+        if self.path == "/api/extract":
+            name, path = save_upload(self)
+            try:
+                return self.send(200, {"ok": True, "text": extract_doc(path)})
+            except rv.VideoError as e:
+                return self.send(200, {"ok": False, "error": str(e)})
+            except Exception as e:  # noqa
+                return self.send(200, {"ok": False, "error": f"Could not read {name}: {e}"})
+            finally:
+                try:
+                    path.unlink()
+                    path.parent.rmdir()
+                except OSError:
+                    pass
+        self.send(404, {"error": "not found"})
+
+    def proxy_chat(self):
+        body = self.read_json()
+        body["stream"] = True
+        req = urllib.request.Request(f"{API}/chat/completions", data=json.dumps(body).encode("utf-8"),
+                                     headers={"Content-Type": "application/json"})
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as up:
+                for line in up:
+                    self.wfile.write(line)
+                    self.wfile.flush()
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "replace")[:500]
+            self.wfile.write(f"data: {json.dumps({'error': f'LM Studio error {e.code}: {msg}'})}\n\n".encode())
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # user pressed Stop
+        except Exception as e:  # noqa
+            self.wfile.write(f"data: {json.dumps({'error': f'Cannot reach LM Studio at {API}: {e}'})}\n\n".encode())
+
+
+def bind_server(wait):
+    """Bind the port; when restarting, wait for the old copy to let go of it."""
+    deadline = time.time() + (30 if wait else 0)
+    while True:
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+        except OSError:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.5)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Local AI")
+    ap.add_argument("--background", action="store_true", help="no browser window (used by autostart)")
+    ap.add_argument("--wait-port", action="store_true", help="wait for the port (used when restarting)")
+    ap.add_argument("--no-update-check", action="store_true", help="skip the GitHub update check at start")
+    a = ap.parse_args()
+    if not (HERE / "chat_ui.html").exists():
+        raise SystemExit("chat_ui.html is missing - put it in the same folder as local_ai_chat.py")
+    try:
+        server = bind_server(a.wait_port)
+    except OSError:
+        log(f"Port {PORT} is already in use - Local AI is probably already running.")
+        if not a.background:
+            webbrowser.open(f"http://localhost:{PORT}")
+        return
+    url = f"http://localhost:{PORT}"
+    log(f"Local AI {local_version()} running at {url}")
+    if not a.background:
+        print("Keep this window open; close it to stop. (Or run setup_local_ai.bat to run it in the background.)")
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    if not a.no_update_check:
+        threading.Thread(target=startup_update_check, daemon=True).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Local AI</title>
+<style>
+:root{
+  --bg:#262624; --side:#1f1e1d; --panel:#30302e; --panel2:#3a3936; --line:#3e3d3a;
+  --text:#f2f0ea; --mute:#a6a39b; --faint:#7c7a74; --acc:#d97757; --acc2:#c4673f;
+  --user:#141413; --code:#1a1a19; --ok:#6cbf8a; --bad:#e0705f;
+  --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "Cascadia Code", Consolas, monospace;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:15.5px/1.65 var(--sans);display:flex;overflow:hidden}
+button{font:inherit;color:inherit;cursor:pointer}
+/* sidebar */
+#side{width:260px;flex:none;background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;transition:margin .2s}
+#side.hide{margin-left:-260px}
+.brand{display:flex;align-items:center;gap:10px;padding:16px 16px 10px;font:600 17px var(--serif)}
+.dot{width:22px;height:22px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#f0a47f,var(--acc) 60%,#a9502c)}
+#newchat{margin:6px 12px 10px;display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:transparent;text-align:left}
+#newchat:hover{background:var(--panel)}
+.label{font-size:12px;color:var(--faint);padding:8px 18px 4px}
+#chats{flex:1;overflow:auto;padding:0 8px 8px}
+.chat{display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:8px;color:var(--mute);font-size:14px;cursor:pointer}
+.chat:hover{background:var(--panel)}
+.chat.on{background:var(--panel2);color:var(--text)}
+.chat span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat .del{opacity:0;border:0;background:none;color:var(--faint);padding:0 4px}
+.chat:hover .del{opacity:1}
+.sidefoot{padding:12px 16px;border-top:1px solid var(--line);font-size:12px;color:var(--faint)}
+#lmstatus.ok{color:var(--ok)}#lmstatus.bad{color:var(--bad)}
+/* main */
+#main{flex:1;display:flex;flex-direction:column;min-width:0;position:relative}
+#top{height:52px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px}
+.icon{border:0;background:none;color:var(--mute);border-radius:8px;padding:6px 8px;display:inline-flex}
+.icon:hover{background:var(--panel);color:var(--text)}
+#title{font-size:14px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#scroll{flex:1;overflow:auto}
+#thread{max-width:780px;margin:0 auto;padding:10px 24px 40px}
+/* empty state */
+#hello{max-width:720px;margin:14vh auto 0;padding:0 24px;text-align:center}
+#hello h1{font:400 38px/1.2 var(--serif);margin:0 0 6px;display:flex;align-items:center;justify-content:center;gap:14px}
+#hello p{color:var(--mute);margin:0 0 28px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:16px}
+.chips button{background:transparent;border:1px solid var(--line);border-radius:10px;padding:7px 12px;font-size:13.5px;color:var(--mute)}
+.chips button:hover{background:var(--panel);color:var(--text)}
+/* messages */
+.msg{margin:22px 0}
+.msg.user{display:flex;flex-direction:column;align-items:flex-end}
+.bubble{background:var(--user);border-radius:16px;padding:10px 16px;max-width:85%;white-space:pre-wrap;word-wrap:break-word}
+.atts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-bottom:6px;max-width:85%}
+.atts img{height:110px;border-radius:10px;border:1px solid var(--line);object-fit:cover;cursor:zoom-in}
+.file{display:flex;align-items:center;gap:8px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 11px;font-size:13px}
+.file b{font-weight:600}.file small{color:var(--faint)}
+.ftype{width:28px;height:28px;border-radius:6px;background:var(--acc2);display:grid;place-items:center;font-size:10px;font-weight:700;color:#fff}
+.ai{position:relative}
+.ai .body{word-wrap:break-word}
+.ai .body>*:first-child{margin-top:0}
+.body p{margin:0 0 12px}.body ul,.body ol{margin:0 0 12px;padding-left:24px}.body li{margin:3px 0}
+.body h1,.body h2,.body h3{font-family:var(--serif);font-weight:600;margin:18px 0 8px;line-height:1.3}
+.body h1{font-size:22px}.body h2{font-size:19px}.body h3{font-size:17px}
+.body code{font:13.5px var(--mono);background:var(--code);padding:1px 5px;border-radius:5px}
+.body pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow:auto;margin:0 0 12px;position:relative}
+.body pre code{background:none;padding:0;font-size:13px;line-height:1.55}
+.body pre .cp{position:absolute;top:6px;right:6px;font-size:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:2px 8px;color:var(--mute)}
+.body table{border-collapse:collapse;margin:0 0 12px;font-size:14px;display:block;overflow:auto}
+.body th,.body td{border:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+.body th{background:var(--panel)}
+.body a{color:#e8a283}.body blockquote{border-left:3px solid var(--line);margin:0 0 12px;padding-left:12px;color:var(--mute)}
+.body hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.think{margin:0 0 10px;border:1px solid var(--line);border-radius:10px;font-size:13.5px}
+.think summary{cursor:pointer;padding:6px 12px;color:var(--mute);list-style:none}
+.think summary::before{content:"▸ ";}.think[open] summary::before{content:"▾ ";}
+.think div{padding:0 12px 10px;color:var(--faint);white-space:pre-wrap;max-height:260px;overflow:auto}
+.status{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px;margin:4px 0 10px}
+.spark{width:16px;height:16px;flex:none;border-radius:50%;background:conic-gradient(var(--acc),transparent 70%);animation:spin 1s linear infinite;-webkit-mask:radial-gradient(circle,transparent 45%,#000 47%);mask:radial-gradient(circle,transparent 45%,#000 47%)}
+@keyframes spin{to{transform:rotate(360deg)}}
+.frames{display:flex;gap:6px;overflow:auto;margin:0 0 12px;padding-bottom:4px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:8px}.gallery .vf{margin:0}
+.vf{margin:6px 0 14px}.vf img{max-width:100%;max-height:360px;border-radius:10px;border:1px solid var(--line);display:block;cursor:zoom-in}.vf figcaption{font-size:12px;color:var(--faint);margin-top:4px}
+.frames img{height:72px;border-radius:6px;border:1px solid var(--line);cursor:zoom-in}
+.tools{display:flex;gap:4px;margin-top:2px;opacity:.0;transition:opacity .15s}
+.msg:hover .tools{opacity:1}
+.tools button{border:0;background:none;color:var(--faint);font-size:12.5px;padding:3px 7px;border-radius:6px}
+.tools button:hover{background:var(--panel);color:var(--text)}
+.meta{font-size:12px;color:var(--faint);align-self:center;margin-left:6px}
+.err{color:var(--bad);white-space:pre-wrap;font-size:14px}
+/* composer */
+#dock{flex:none;padding:0 24px 18px}
+#composer{max-width:780px;margin:0 auto;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:10px 12px 8px;box-shadow:0 4px 24px rgba(0,0,0,.25);transition:border-color .15s}
+#composer.drag{border-color:var(--acc)}
+#pending{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+#pending:empty{display:none}
+.pend{position:relative}
+.pend img{height:64px;width:64px;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block}
+.pend .x{position:absolute;top:-7px;right:-7px;width:20px;height:20px;border-radius:50%;border:1px solid var(--line);background:var(--side);font-size:12px;line-height:16px;padding:0}
+#input{width:100%;background:none;border:0;outline:0;color:var(--text);font:inherit;resize:none;max-height:240px;min-height:26px;padding:4px 6px}
+#input::placeholder{color:var(--faint)}
+.bar{display:flex;align-items:center;gap:6px;margin-top:4px}
+.grow{flex:1}
+#model{background:transparent;border:0;color:var(--mute);font:13.5px var(--sans);padding:6px 4px;border-radius:8px;cursor:pointer;max-width:230px}
+#model:hover{background:var(--panel2);color:var(--text)}
+#model option{background:var(--side)}
+#send{width:34px;height:34px;border-radius:10px;border:0;background:var(--acc);color:#fff;display:grid;place-items:center}
+#send:disabled{background:var(--panel2);color:var(--faint);cursor:default}
+#send.stop{background:var(--text);color:var(--bg)}
+.hint{max-width:780px;margin:6px auto 0;text-align:center;font-size:11.5px;color:var(--faint)}
+/* settings + lightbox */
+#settings{position:absolute;right:14px;top:50px;width:320px;max-height:calc(100vh - 70px);overflow:auto;background:var(--side);border:1px solid var(--line);border-radius:14px;padding:16px;z-index:5;box-shadow:0 10px 40px rgba(0,0,0,.4)}
+#settings label{display:block;font-size:12px;color:var(--mute);margin:10px 0 4px}
+#settings select,#settings input,#settings textarea{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:7px 9px;font:13.5px var(--sans)}
+#settings textarea{min-height:70px;resize:vertical}
+#settings h3{margin:0;font:600 15px var(--sans)}
+.upd{margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font-size:13px}
+.updrow{display:flex;gap:8px;align-items:baseline}.updrow span{color:var(--faint)}
+.updmsg{color:var(--mute);margin:6px 0;min-height:18px;white-space:pre-wrap}
+.updmsg.ok{color:var(--ok)}.updmsg.bad{color:var(--bad)}
+.updbtns{display:flex;gap:6px;margin-top:6px}
+.updbtns button{flex:1;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 8px;color:var(--text);font-size:13px}
+.updbtns button:hover{border-color:var(--acc)}
+#updApply{background:var(--acc);border-color:var(--acc);color:#fff}
+#lightbox{position:fixed;inset:0;background:rgba(0,0,0,.85);display:grid;place-items:center;z-index:9;cursor:zoom-out}
+#lightbox img{max-width:92vw;max-height:92vh;border-radius:8px}
+.hidden{display:none!important}
+/* phones */
+#scrim{display:none}
+@media (max-width:760px){
+  body{font-size:15px}
+  #side{position:fixed;left:0;top:0;bottom:0;z-index:30;margin-left:-270px;box-shadow:0 0 30px rgba(0,0,0,.5);transition:margin .2s}
+  #side.open{margin-left:0}
+  #side.hide{margin-left:-270px}
+  #scrim.on{display:block;position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:25}
+  #thread{padding:6px 14px 30px}
+  #dock{padding:0 10px 10px}
+  #composer{border-radius:16px}
+  #hello{margin-top:8vh}
+  #hello h1{font-size:28px}
+  .bubble,.atts{max-width:92%}
+  .tools{opacity:1}
+  #model{max-width:150px}
+  #settings{left:10px;right:10px;width:auto}
+  .hint{display:none}
+}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#45443f;border-radius:10px;border:3px solid transparent;background-clip:padding-box}
+</style>
+</head>
+<body>
+<div id="scrim"></div>
+<aside id="side">
+  <div class="brand"><div class="dot"></div>Local AI</div>
+  <button id="newchat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
+  <div class="label">Recents</div>
+  <div id="chats"></div>
+  <div class="sidefoot"><span id="lmstatus">Checking LM Studio…</span><br>Runs offline on this PC</div>
+</aside>
+
+<main id="main">
+  <div id="top">
+    <button class="icon" id="toggle" title="Sidebar"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
+    <div id="title"></div>
+    <div class="grow"></div>
+    <button class="icon" id="gear" title="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </div>
+
+  <div id="settings" class="hidden">
+    <h3>Settings</h3>
+    <label for="vision">Vision model (used for images, video frames)</label>
+    <select id="vision"></select>
+    <label for="frames">Video frames to look at</label>
+    <input id="frames" type="number" min="4" max="64" value="12">
+    <label for="whisper">Speech model (Whisper)</label>
+    <select id="whisper"><option>base</option><option selected>small</option><option>medium</option><option>large-v3-turbo</option></select>
+    <label for="system">System prompt (applies to every chat)</label>
+    <textarea id="system" placeholder="e.g. You are a helpful SAP Basis assistant. Reply in British English."></textarea>
+    <label for="fast">Thinking</label>
+    <select id="fast"><option value="1" selected>Fast – answer directly (recommended)</option><option value="0">Deep – think first (slower, Qwen3 / gpt-oss)</option></select>
+    <label for="temp">Creativity (temperature)</label>
+    <input id="temp" type="number" min="0" max="1.5" step="0.1" value="0.6">
+    <div class="upd">
+      <div class="updrow"><b>Local AI</b> <span id="ver">…</span></div>
+      <div id="updmsg" class="updmsg"></div>
+      <div class="updbtns">
+        <button id="updCheck">Check for updates</button>
+        <button id="updApply" class="hidden">Install update</button>
+      </div>
+      <div class="updbtns">
+        <button id="restartBtn">Restart</button>
+        <button id="stopBtn">Stop</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="scroll">
+    <div id="hello">
+      <h1><div class="dot" style="width:30px;height:30px"></div><span id="greet">Good evening</span></h1>
+      <p>Chat, paste a screenshot, or drop in a video, audio, PDF or text file.</p>
+      <div class="chips">
+        <button data-p="Write minutes of meeting from the attached transcript, ready to paste into an email body.">Write MoM</button>
+        <button data-p="Extract all text from this screenshot exactly as shown, keeping any table layout.">Read a screenshot</button>
+        <button data-p="Summarise this video: a short overview, then the key moments with timestamps.">Summarise a video</button>
+        <button data-p="Turn this video into a step-by-step document: a title, a short overview, then one section per scene or step with its timestamp, what happens, and key points. Mention the timestamp in every section heading.">Video → document</button>
+        <button data-p="Explain this SAP error and how to fix it:">Explain an SAP error</button>
+      </div>
+    </div>
+    <div id="thread"></div>
+  </div>
+
+  <div id="dock">
+    <div id="composer">
+      <div id="pending"></div>
+      <textarea id="input" rows="1" placeholder="How can I help you today?"></textarea>
+      <div class="bar">
+        <button class="icon" id="attach" title="Attach files (images, video, audio, PDF, Word, text)"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg></button>
+        <input id="file" type="file" multiple class="hidden">
+        <div class="grow"></div>
+        <select id="model" title="Model"></select>
+        <button id="send" disabled title="Send"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+      </div>
+    </div>
+    <div class="hint">Local models can make mistakes. Check important details.</div>
+  </div>
+</main>
+<div id="lightbox" class="hidden"><img alt=""></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const KEY = 'localai.v1';
+const TEXT_EXT = /\.(txt|md|csv|tsv|json|xml|log|ini|cfg|conf|yaml|yml|html|htm|css|js|ts|py|java|abap|sql|sh|bat|ps1|c|cpp|cs|go|rb|php)$/i;
+const DOC_EXT = /\.(pdf|docx)$/i;
+const MEDIA_EXT = /\.(mp4|mov|mkv|webm|avi|m4v|wmv|mp3|wav|m4a|aac|flac|ogg|opus)$/i;
+
+let store = load();
+let pending = [];          // attachments waiting to be sent
+let busy = false, ctrl = null, currentAI = null;
+let models = [];
+
+/* ---------- storage ---------- */
+function load(){
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.chats) return s; } catch(e){}
+  return {chats:[], current:null, settings:{}};
+}
+function save(){
+  for (let tries = 0; tries < 30; tries++){
+    try { localStorage.setItem(KEY, JSON.stringify(store)); return; }
+    catch(e){ // storage full: drop pictures from the oldest chats first
+      const victim = [...store.chats].reverse().find(c => (c.frames||[]).length || c.messages.some(m => (m.images||[]).length || (m.thumbs||[]).length));
+      if (!victim) return;
+      victim.frames = [];
+      victim.messages.forEach(m => { if ((m.images||[]).length) { m.text = (m.text||'') + `\n[${m.images.length} image(s) removed to save space]`; m.images = []; } m.thumbs = []; });
+    }
+  }
+}
+const chat = () => store.chats.find(c => c.id === store.current);
+const settings = () => store.settings || (store.settings = {});
+
+/* ---------- markdown ---------- */
+function inline(s){
+  s = esc(s);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>').replace(/__([^_]+)__/g, '<b>$1</b>');
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return s;
+}
+function md(src){
+  const out = []; const lines = src.replace(/\r/g,'').split('\n'); let i = 0;
+  const isTableSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const cells = l => l.trim().replace(/^\||\|$/g,'').split('|').map(c => c.trim());
+  while (i < lines.length){
+    let l = lines[i];
+    const fence = l.match(/^\s*```(\S*)/);
+    if (fence){ const buf=[]; i++; while(i<lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]); i++;
+      out.push(`<pre><button class="cp">Copy</button><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
+    if (/^\s*$/.test(l)){ i++; continue; }
+    const h = l.match(/^(#{1,6})\s+(.*)/);
+    if (h){ const n=Math.min(h[1].length,3); out.push(`<h${n}>${inline(h[2])}</h${n}>`); i++; continue; }
+    if (/^\s*([-*_])\s*\1\s*\1[\s\1]*$/.test(l)){ out.push('<hr>'); i++; continue; }
+    if (l.includes('|') && i+1 < lines.length && isTableSep(lines[i+1])){
+      const head = cells(l); i += 2; const rows=[];
+      while (i<lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
+      out.push('<table><thead><tr>'+head.map(c=>`<th>${inline(c)}</th>`).join('')+'</tr></thead><tbody>'+
+        rows.map(r=>'<tr>'+r.map(c=>`<td>${inline(c)}</td>`).join('')+'</tr>').join('')+'</tbody></table>'); continue; }
+    if (/^\s*>/.test(l)){ const buf=[]; while(i<lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/,'')); out.push(`<blockquote>${md(buf.join('\n'))}</blockquote>`); continue; }
+    const li = l.match(/^(\s*)([-*+]|\d+[.)])\s+/);
+    if (li){
+      const ordered = /\d/.test(li[2]); const items=[];
+      while (i<lines.length){
+        const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)/);
+        if (m && m[1].length <= li[1].length + 1){ items.push(m[3]); i++; }
+        else if (m || (/^\s{2,}\S/.test(lines[i]) && items.length)){ items[items.length-1] += '\n' + lines[i].replace(/^\s{2,4}/,''); i++; }
+        else break;
+      }
+      const tag = ordered ? 'ol' : 'ul';
+      out.push(`<${tag}>`+items.map(t => { const [first,...rest]=t.split('\n'); return `<li>${inline(first)}${rest.length?md(rest.join('\n')):''}</li>`; }).join('')+`</${tag}>`); continue;
+    }
+    const buf=[l]; i++;
+    while (i<lines.length && lines[i].trim() && !/^\s*(```|#{1,6}\s|>|([-*+]|\d+[.)])\s)/.test(lines[i]) && !(lines[i].includes('|') && i+1<lines.length && isTableSep(lines[i+1]))) buf.push(lines[i++]);
+    out.push(`<p>${buf.map(inline).join('<br>')}</p>`);
+  }
+  return out.join('');
+}
+// split <think>…</think> reasoning from the answer
+function splitThink(t){
+  let think = '', ans = t;
+  const m = t.match(/<think>([\s\S]*?)(<\/think>|$)/);
+  if (m){ think = m[1]; ans = t.replace(m[0], ''); }
+  return {think: think.trim(), ans: ans.replace(/^\s+/, '')};
+}
+
+/* ---------- rendering ---------- */
+function fileChip(f){
+  const ext = (f.name.split('.').pop()||'').toUpperCase().slice(0,4);
+  return `<div class="file"><div class="ftype">${esc(ext)}</div><div><b>${esc(f.name)}</b><br><small>${esc(f.note||'')}</small></div></div>`;
+}
+function renderUser(m){
+  const d = document.createElement('div'); d.className = 'msg user';
+  const atts = (m.images||[]).map(s=>`<img src="${s}" alt="">`).join('') + (m.files||[]).map(fileChip).join('');
+  d.innerHTML = (atts ? `<div class="atts">${atts}</div>` : '') + (m.text ? `<div class="bubble">${esc(m.text)}</div>` : '');
+  return d;
+}
+function renderAI(m){
+  const d = document.createElement('div'); d.className = 'msg ai';
+  d.innerHTML = `<div class="frames"></div><div class="status hidden"><div class="spark"></div><span></span></div><details class="think hidden"><summary>Thinking</summary><div></div></details><div class="body"></div>
+    <div class="tools"><button data-a="copy">Copy</button><button data-a="word">Word</button><button data-a="retry">Retry</button><span class="meta"></span></div>`;
+  fillAI(d, m); return d;
+}
+function fillAI(d, m){
+  const fr = d.querySelector('.frames');
+  const strip = m.thumbs || (m.frameRange ? (chat()?.frames || []).slice(m.frameRange[0]-1, m.frameRange[0]-1+m.frameRange[1]).map(f => f.src) : []);
+  fr.innerHTML = strip.map(s=>`<img src="${s}" alt="">`).join(''); fr.classList.toggle('hidden', !strip.length);
+  const {think, ans} = splitThink(m.text||'');
+  const th = d.querySelector('.think'); const allThink = ((m.reasoning||'') + (think ? '\n'+think : '')).trim();
+  th.classList.toggle('hidden', !allThink); th.querySelector('div').textContent = allThink;
+  const body = d.querySelector('.body');
+  body.innerHTML = m.error ? `<div class="err">${esc(m.error)}</div>` : md(ans).replace(/\[\[\s*frame\s*:?\s*(\d+)\s*\]\]/gi, (_, n) => frameImg(+n));
+  if (!m.error && !busyMsg(m)) autoFrames(body, m);
+  d.querySelector('.meta').textContent = m.meta || '';
+}
+function setStatus(d, text){
+  const s = d.querySelector('.status');
+  s.classList.toggle('hidden', !text); s.querySelector('span').textContent = text || '';
+}
+function renderAll(){
+  const c = chat(); const t = $('thread'); t.innerHTML = '';
+  $('hello').classList.toggle('hidden', !!(c && c.messages.length));
+  $('title').textContent = c && c.messages.length ? c.title : '';
+  if (c) c.messages.forEach(m => t.appendChild(m.role === 'user' ? renderUser(m) : renderAI(m)));
+  renderChats(); scrollDown(true);
+}
+function renderChats(){
+  $('chats').innerHTML = store.chats.filter(c=>c.messages.length).map(c =>
+    `<div class="chat ${c.id===store.current?'on':''}" data-id="${c.id}"><span>${esc(c.title||'New chat')}</span><button class="del" data-del="${c.id}" title="Delete">✕</button></div>`).join('');
+}
+function scrollDown(force){
+  const s = $('scroll');
+  if (force || s.scrollHeight - s.scrollTop - s.clientHeight < 160) s.scrollTop = s.scrollHeight;
+}
+
+/* ---------- models ---------- */
+const isVision = id => /vl|vision|gemma-3|llava|pixtral|minicpm-v|qwen3-vl|omni/i.test(id);
+async function loadModels(){
+  try{
+    const r = await (await fetch('/api/models')).json();
+    models = r.models || [];
+    if (!r.ok || !models.length) throw new Error(r.error || 'no models');
+    const opt = models.map(m=>`<option value="${esc(m)}">${esc(m)}</option>`).join('');
+    $('model').innerHTML = opt; $('vision').innerHTML = opt;
+    const st = settings();
+    $('model').value = models.includes(st.model) ? st.model : (models.find(m=>/qwen3-14b/i.test(m)) || models.find(m=>!isVision(m)) || models[0]);
+    $('vision').value = models.includes(st.vision) ? st.vision : (models.find(isVision) || models[0]);
+    $('lmstatus').textContent = '● LM Studio connected'; $('lmstatus').className = 'ok';
+  }catch(e){
+    $('lmstatus').textContent = '● LM Studio not reachable – start its server, then refresh'; $('lmstatus').className = 'bad';
+  }
+  updateSend();
+}
+
+/* ---------- attachments ---------- */
+function imageToDataURL(file, max = 1280){
+  return new Promise((res, rej) => {
+    const img = new Image(); const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width*k); c.height = Math.round(img.height*k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      res(c.toDataURL('image/jpeg', 0.88));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Cannot read image')); };
+    img.src = url;
+  });
+}
+const size = n => n > 1e9 ? (n/1e9).toFixed(1)+' GB' : n > 1e6 ? (n/1e6).toFixed(1)+' MB' : Math.max(1, Math.round(n/1e3))+' KB';
+async function addFiles(list){
+  for (const f of list){
+    try{
+      if (f.type.startsWith('image/')) pending.push({kind:'image', name:f.name, data: await imageToDataURL(f)});
+      else if (f.type.startsWith('video/') || f.type.startsWith('audio/') || MEDIA_EXT.test(f.name)) pending.push({kind:'media', name:f.name, file:f, note: size(f.size)});
+      else if (DOC_EXT.test(f.name)) pending.push({kind:'doc', name:f.name, file:f, note: size(f.size)});
+      else if (f.type.startsWith('text/') || TEXT_EXT.test(f.name)) pending.push({kind:'text', name:f.name, text: await f.text(), note: size(f.size)});
+      else alert(`${f.name}: this file type isn't supported. Try an image, video, audio, PDF, Word or text file.`);
+    }catch(e){ alert(`${f.name}: ${e.message}`); }
+  }
+  renderPending(); updateSend(); $('input').focus();
+}
+function renderPending(){
+  $('pending').innerHTML = pending.map((p,i) => `<div class="pend">${p.kind==='image' ? `<img src="${p.data}" alt="">` : fileChip(p)}<button class="x" data-rm="${i}" title="Remove">✕</button></div>`).join('');
+}
+
+function shrink(dataUrl, max = 560){
+  return new Promise(res => { const img = new Image(); img.onload = () => {
+    const k = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement('canvas');
+    c.width = Math.round(img.width*k); c.height = Math.round(img.height*k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    res(c.toDataURL('image/jpeg', 0.75)); }; img.onerror = () => res(dataUrl); img.src = dataUrl; });
+}
+const secs = t => { const p = String(t).split(':').map(Number); return p.length === 3 ? p[0]*3600+p[1]*60+p[2] : p[0]*60+p[1]; };
+const busyMsg = m => busy && m === currentAI;
+// Insert video frames into an answer automatically: next to any timestamp it mentions,
+// or as a gallery when the user asked for screenshots / images.
+function autoFrames(body, m){
+  const c = chat(); const frames = c?.frames || [];
+  if (!frames.length || body.querySelector('.vf')) return;
+  const used = new Set();
+  const nearest = (t) => {
+    let best = -1, bd = 1e9;
+    frames.forEach((f, i) => { const dd = Math.abs(secs(f.t) - t); if (dd < bd){ bd = dd; best = i; } });
+    // tolerance = typical spacing between frames of that video
+    const same = frames.filter(f => f.name === frames[best]?.name).map(f => secs(f.t)).sort((a,b)=>a-b);
+    const gap = same.length > 1 ? (same[same.length-1] - same[0]) / (same.length - 1) : 30;
+    return bd <= Math.max(5, gap) ? best : -1;
+  };
+  body.querySelectorAll('li, p, h2, h3, td').forEach(el => {
+    if (el.closest('pre') || el.querySelector('li')) return;
+    const mm = el.textContent.match(/\b(\d{1,2}):([0-5]\d)(?::([0-5]\d))?\b/);
+    if (!mm) return;
+    const i = nearest(secs(mm[0])); if (i < 0 || used.has(i)) return;
+    used.add(i);
+    const holder = el.tagName === 'TD' ? el.closest('table') : el;
+    holder.insertAdjacentHTML(el.tagName === 'TD' ? 'afterend' : 'beforeend', frameImg(i+1));
+  });
+  if (used.size) return;
+  const idx = c.messages.indexOf(m); const q = (c.messages[idx-1]?.text || '').toLowerCase();
+  if (/screen ?shot|image|picture|photo|frame|snapshot|gambar|show me/.test(q)){
+    const last = frames[frames.length-1].name;
+    const html = frames.map((f, i) => f.name === last ? frameImg(i+1) : '').join('');
+    body.insertAdjacentHTML('beforeend', `<div class="gallery">${html}</div>`);
+  }
+}
+const frameImg = n => { const f = (chat()?.frames || [])[n-1]; return f ? `<figure class="vf"><img src="${f.src}" alt=""><figcaption>Frame ${n} · ${esc(f.name)} · ${esc(f.t)}</figcaption></figure>` : `[frame ${n}]`; };
+
+/* ---------- sending ---------- */
+function updateSend(){
+  const b = $('send');
+  if (busy){ b.disabled = false; b.classList.add('stop'); b.title='Stop'; b.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2" fill="currentColor"/></svg>'; return; }
+  b.classList.remove('stop'); b.title='Send';
+  b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+  b.disabled = !models.length || (!$('input').value.trim() && !pending.length);
+}
+function newChat(){
+  const c = chat();
+  if (c && !c.messages.length) return renderAll();
+  const id = Date.now().toString(36);
+  store.chats.unshift({id, title:'New chat', messages:[]}); store.current = id; save(); renderAll(); $('input').focus();
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function pollJob(id, onUpdate){
+  for(;;){
+    let j;
+    try { j = await (await fetch('/api/job/'+id)).json(); }
+    catch(e){ await sleep(2000); continue; }        // phone locked / connection blip: keep waiting
+    onUpdate(j);
+    if (j.status === 'done' || j.status === 'error') return j;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+}
+
+async function prepareAttachments(userMsg, aiMsg, aiEl){
+  // turn videos / audio / documents into text the model can read
+  const parts = [];
+  for (const p of userMsg._raw){
+    if (p.kind === 'text'){
+      parts.push(`<file name="${p.name}">\n${p.text.slice(0, 200000)}\n</file>`);
+    } else if (p.kind === 'doc'){
+      setStatus(aiEl, `Reading ${p.name}…`);
+      const r = await (await fetch('/api/extract', {method:'POST', body:p.file, headers:{'X-Filename':encodeURIComponent(p.name)}})).json();
+      if (!r.ok) throw new Error(r.error);
+      parts.push(`<file name="${p.name}">\n${r.text.slice(0, 200000)}\n</file>`);
+    } else if (p.kind === 'media'){
+      setStatus(aiEl, `Uploading ${p.name}…`);
+      const opts = {vision: $('vision').value, frames: $('frames').value, whisper: $('whisper').value};
+      const {id} = await (await fetch('/api/media', {method:'POST', body:p.file, headers:{
+        'X-Filename':encodeURIComponent(p.name), 'X-Options':encodeURIComponent(JSON.stringify(opts))}})).json();
+      const j = await pollJob(id, j => {
+        if (j.thumbs.length && !(aiMsg.thumbs||[]).length){ aiMsg.thumbs = j.thumbs.slice(0, 16); fillAI(aiEl, aiMsg); }
+        const step = j.log[j.log.length-1] || 'Waiting for the previous file';
+        setStatus(aiEl, `${p.name}: ${step}…`); scrollDown();
+      });
+      if (j.status === 'error') throw new Error(`${p.name}: ${j.error}`);
+      const c = chat(); c.frames = c.frames || []; const first = c.frames.length + 1;
+      for (let k = 0; k < j.thumbs.length; k++) c.frames.push({src: await shrink(j.thumbs[k]), t: (j.times||[])[k] || '', name: p.name});
+      delete aiMsg.thumbs; aiMsg.frameRange = [first, j.thumbs.length]; fillAI(aiEl, aiMsg);
+      const frameList = j.thumbs.length ? `FRAMES AVAILABLE TO SHOW (number = time):\n` + j.thumbs.map((_, k) => `Frame ${first+k} = ${(j.times||[])[k] || ''}`).join('\n') + '\n\n' : '';
+      parts.push(`<${j.kind} name="${p.name}" length="${j.duration}">\n` +
+        (j.kind === 'video' ? 'NOTE: This app automatically displays the matching video frame next to any timestamp you mention (or write [[frame:N]]). Mention timestamps; never suggest ffmpeg or extracting frames.\n\n' : '') +
+        (j.kind === 'video' ? frameList + `VISUAL NOTES (frames, in time order):\n${j.visual || '(none)'}\n\n` : '') +
+        `SPEECH TRANSCRIPT:\n${j.transcript || '(no speech detected)'}\n</${j.kind}>`);
+    }
+  }
+  userMsg.context = parts.join('\n\n');
+}
+
+function buildMessages(c, model){
+  const vision = isVision(model);
+  const msgs = [];
+  const sys = ($('system').value || '').trim();
+  msgs.push({role:'system', content: (sys ? sys + '\n\n' : '') +
+    'You are a helpful assistant running locally. When files, videos or audio are attached, their contents are given inside tags; answer from them and say if something is unclear rather than guessing. If the user asks about a video, image or file but no such content is given to you in this conversation, say clearly that you cannot see it and ask them to attach it - never invent its content. Use Markdown for structure.\n' +
+    'Video frames are numbered and the app can display them. To show a frame to the user, write [[frame:N]] on its own line (for example [[frame:3]]). When the user asks for screenshots, images or pictures from a video, show the matching frames this way. Never tell the user to extract frames with ffmpeg or other tools - the frames are already available.'});
+  for (const m of c.messages){
+    if (m.role === 'user'){
+      const lost = (m.files||[]).length && !m.context
+        ? `[The user attached ${m.files.map(f => f.name).join(', ')}, but its content could not be processed, so you do NOT have it. Say so and ask the user to attach it again.]` : '';
+      const text = [m.context, lost, m.text].filter(Boolean).join('\n\n') || '(see attachment)';
+      if ((m.images||[]).length && vision){
+        msgs.push({role:'user', content:[{type:'text', text}, ...m.images.map(u => ({type:'image_url', image_url:{url:u}}))]});
+      } else {
+        msgs.push({role:'user', content: (m.images||[]).length ? `[${m.images.length} image(s) attached earlier]\n${text}` : text});
+      }
+    } else if (m.text && !m.error){
+      msgs.push({role:'assistant', content: splitThink(m.text).ans});
+    }
+  }
+  return msgs;
+}
+
+// The PC writes the answer by itself; the page just follows it. If the phone locks or the
+// connection drops, polling simply resumes - nothing is lost.
+async function followGen(aiMsg, aiEl, t0){
+  let fails = 0;
+  for(;;){
+    if (ctrl && ctrl.signal.aborted){
+      fetch('/api/gen/' + aiMsg.genId + '/stop', {method:'POST'}).catch(()=>{});
+      aiMsg.meta = 'Stopped'; delete aiMsg.genId; return;
+    }
+    let g;
+    try{
+      const r = await fetch('/api/gen/' + aiMsg.genId);
+      g = await r.json();
+      if (r.status === 404) throw Object.assign(new Error(g.error), {fatal: true});
+      fails = 0;
+    }catch(e){
+      if (e.fatal) throw e;
+      fails++;
+      setStatus(aiEl, 'Reconnecting… the PC is still writing the answer');
+      await sleep(Math.min(5000, 1000 * fails)); continue;
+    }
+    aiMsg.text = g.text; aiMsg.reasoning = g.reasoning;
+    const secs = (performance.now() - t0) / 1000;
+    if (!splitThink(g.text).ans) setStatus(aiEl, `Thinking… ${Math.round(secs)}s · ${g.tokens} tokens (open "Thinking" to watch)`);
+    else setStatus(aiEl, '');
+    fillAI(aiEl, aiMsg); scrollDown();
+    if (g.done){
+      if (g.error) throw new Error(g.error);
+      aiMsg.meta = `${aiMsg.model || ''} · ${secs.toFixed(1)}s` + (g.tokens > 5 && secs > 0 ? ` · ~${(g.tokens/secs).toFixed(0)} tok/s` : '');
+      delete aiMsg.genId; return;
+    }
+    if (aiMsg.text.length % 400 < 40) save();          // keep progress if the page is closed
+    await sleep(document.hidden ? 1500 : 350);
+  }
+}
+
+// After a reload (or reopening the page on the phone), pick up an answer still being written.
+async function resumePending(){
+  const c = chat(); if (!c || busy) return;
+  const aiMsg = c.messages[c.messages.length - 1];
+  if (!aiMsg || aiMsg.role !== 'assistant' || !aiMsg.genId) return;
+  const aiEl = $('thread').lastElementChild;
+  busy = true; currentAI = aiMsg; ctrl = new AbortController(); updateSend();
+  try { await followGen(aiMsg, aiEl, performance.now()); }
+  catch(e){ aiMsg.error = e.message; delete aiMsg.genId; }
+  finally { busy = false; ctrl = null; currentAI = null; setStatus(aiEl, ''); fillAI(aiEl, aiMsg); save(); renderChats(); updateSend(); }
+}
+
+async function send(retryFromIndex){
+  if (busy) return;
+  let c = chat(); if (!c){ newChat(); c = chat(); }
+  let userMsg;
+  if (retryFromIndex === undefined){
+    const text = $('input').value.trim();
+    if (!text && !pending.length) return;
+    userMsg = {role:'user', text,
+      images: pending.filter(p=>p.kind==='image').map(p=>p.data),
+      files: pending.filter(p=>p.kind!=='image').map(p=>({name:p.name, note:p.note})),
+      _raw: pending.filter(p=>p.kind!=='image')};
+    c.messages.push(userMsg);
+    if (c.title === 'New chat') c.title = (text || userMsg.files[0]?.name || 'Image').slice(0, 48);
+    $('input').value = ''; autosize(); pending = []; renderPending();
+  } else {
+    c.messages.splice(retryFromIndex);            // drop old answer
+    userMsg = c.messages[c.messages.length-1];
+  }
+  const aiMsg = {role:'assistant', text:'', reasoning:''}; currentAI = aiMsg;
+  c.messages.push(aiMsg); save(); renderAll();
+  const aiEl = $('thread').lastElementChild;
+  busy = true; updateSend(); ctrl = new AbortController();
+  const t0 = performance.now(); let tokens = 0;
+
+  try{
+    if (userMsg._raw && userMsg._raw.length){ await prepareAttachments(userMsg, aiMsg, aiEl); userMsg._done = true; save(); }
+    const hasImages = (userMsg.images||[]).length > 0;
+    let model = $('model').value;
+    if (hasImages && !isVision(model)) model = $('vision').value;   // pictures need the vision model
+    setStatus(aiEl, `${model} is thinking…`);
+    const msgs = buildMessages(c, model); const fast = $('fast').value === '1';
+    const payload = {model, messages: msgs, temperature: parseFloat($('temp').value) || 0.6};
+    if (fast){
+      const last = msgs[msgs.length-1];
+      if (/qwen3/i.test(model)){ if (typeof last.content === 'string') last.content += ' /no_think'; else last.content[0].text += ' /no_think'; }
+      if (/gpt-oss/i.test(model)) payload.reasoning_effort = 'low';
+    }
+    const {id} = await (await fetch('/api/chat', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)})).json();
+    aiMsg.genId = id; aiMsg.model = model; save();
+    await followGen(aiMsg, aiEl, t0);
+    if (!aiMsg.text.trim() && !aiMsg.reasoning.trim()) aiMsg.error = 'The model returned nothing. Check that it is loaded in LM Studio and try again.';
+  }catch(e){
+    if (e.name === 'AbortError') aiMsg.meta = 'Stopped';
+    else aiMsg.error = e.message || String(e);
+    delete aiMsg.genId;
+  }finally{
+    if (userMsg._done){ delete userMsg._raw; delete userMsg._done; }   // keep files so Retry can re-process them
+    busy = false; ctrl = null; currentAI = null; setStatus(aiEl, ''); fillAI(aiEl, aiMsg); save(); renderChats(); updateSend();
+  }
+}
+
+/* ---------- Word export ---------- */
+function docBlocks(body){
+  const blocks = [];
+  const txt = el => { const c = el.cloneNode(true); c.querySelectorAll('figure, .gallery, .cp, ul, ol').forEach(x => x.remove()); return c.textContent.replace(/\s+\n/g, '\n').trim(); };
+  const imgs = el => el.querySelectorAll(':scope figure.vf, :scope > .gallery figure.vf').forEach(f =>
+    blocks.push({t:'img', src: f.querySelector('img').src, caption: f.querySelector('figcaption')?.textContent || ''}));
+  const walk = el => {
+    for (const n of el.children){
+      const tag = n.tagName;
+      if (/^H[1-6]$/.test(tag)){ blocks.push({t:'h', level: +tag[1], text: txt(n)}); imgs(n); }
+      else if (tag === 'P' || tag === 'BLOCKQUOTE'){ blocks.push({t:'p', text: txt(n)}); imgs(n); }
+      else if (tag === 'UL' || tag === 'OL'){
+        for (const li of n.children){ blocks.push({t:'li', ordered: tag === 'OL', text: txt(li)}); imgs(li); li.querySelectorAll(':scope > ul, :scope > ol').forEach(walkList); }
+      }
+      else if (tag === 'PRE') blocks.push({t:'code', text: n.querySelector('code')?.textContent || ''});
+      else if (tag === 'TABLE') blocks.push({t:'table', rows: [...n.querySelectorAll('tr')].map(r => [...r.children].map(c => c.textContent.trim()))});
+      else if (tag === 'FIGURE') blocks.push({t:'img', src: n.querySelector('img').src, caption: n.querySelector('figcaption')?.textContent || ''});
+      else if (n.classList.contains('gallery')) n.querySelectorAll('figure').forEach(f => blocks.push({t:'img', src: f.querySelector('img').src, caption: f.querySelector('figcaption')?.textContent || ''}));
+      else if (tag !== 'HR') walk(n);
+    }
+  };
+  const walkList = l => { for (const li of l.children){ blocks.push({t:'li', ordered: l.tagName === 'OL', text: txt(li)}); imgs(li); } };
+  walk(body);
+  return blocks;
+}
+async function exportWord(el, btn){
+  const c = chat(); const blocks = docBlocks(el.querySelector('.body'));
+  const h = blocks.find(b => b.t === 'h');
+  const title = (h ? h.text : c.title) || 'Local AI document';
+  if (h) blocks.splice(blocks.indexOf(h), 1);
+  btn.textContent = 'Building…';
+  try{
+    const r = await fetch('/api/docx', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({title, subtitle: `Generated by Local AI · ${new Date().toLocaleString()}`, blocks})});
+    if (!r.ok){ const e = await r.json().catch(()=>({error:'Export failed'})); throw new Error(e.error); }
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a'); a.href = url; a.download = title.replace(/[\\/:*?"<>|]+/g, '').slice(0, 80) + '.docx';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+    btn.textContent = 'Saved';
+  }catch(e){ alert(e.message); btn.textContent = 'Word'; return; }
+  setTimeout(() => btn.textContent = 'Word', 1800);
+}
+
+/* ---------- updates / restart ---------- */
+function updMsg(text, kind){ $('updmsg').textContent = text; $('updmsg').className = 'updmsg' + (kind ? ' ' + kind : ''); }
+async function loadVersion(){
+  try { const v = await (await fetch('/api/version')).json(); $('ver').textContent = 'version ' + v.version; } catch(e){}
+}
+async function waitForRestart(msg){
+  updMsg(msg + ' Restarting…');
+  await sleep(2500);
+  for (let i = 0; i < 40; i++){
+    try { const r = await fetch('/api/version', {cache:'no-store'}); if (r.ok){ location.reload(); return; } } catch(e){}
+    await sleep(1000);
+  }
+  updMsg('Local AI did not come back. Check the PC (local_ai.log in the LocalAI folder).', 'bad');
+}
+$('updCheck').onclick = async () => {
+  updMsg('Checking GitHub…'); $('updApply').classList.add('hidden');
+  try{
+    const r = await (await fetch('/api/update/check')).json();
+    if (!r.ok) return updMsg(r.error, 'bad');
+    if (r.available){ updMsg(`Update available: ${r.latest}` + (r.notes ? `\n${r.notes}` : ''), 'ok'); $('updApply').classList.remove('hidden'); }
+    else updMsg(`You have the latest version (${r.current}).`, 'ok');
+  }catch(e){ updMsg('Cannot reach Local AI: ' + e.message, 'bad'); }
+};
+$('updApply').onclick = async () => {
+  if (busy) return alert('Wait until the current answer is finished.');
+  updMsg('Downloading and installing…'); $('updApply').classList.add('hidden');
+  try{
+    const r = await (await fetch('/api/update/apply', {method:'POST'})).json();
+    if (!r.ok) return updMsg(r.error, 'bad');
+    if (r.updated) waitForRestart(r.message); else updMsg(r.message, 'ok');
+  }catch(e){ updMsg('Update request failed: ' + e.message, 'bad'); }
+};
+$('restartBtn').onclick = async () => {
+  if (!confirm('Restart Local AI on the PC?')) return;
+  try { await fetch('/api/restart', {method:'POST'}); } catch(e){}
+  waitForRestart('');
+};
+$('stopBtn').onclick = async () => {
+  if (!confirm('Stop Local AI on the PC? You will need the PC (or a restart of Windows) to start it again.')) return;
+  try { await fetch('/api/stop', {method:'POST'}); } catch(e){}
+  updMsg('Local AI has been stopped.', 'bad');
+};
+
+/* ---------- UI wiring ---------- */
+function autosize(){ const i = $('input'); i.style.height = 'auto'; i.style.height = Math.min(i.scrollHeight, 240) + 'px'; updateSend(); }
+$('input').addEventListener('input', autosize);
+$('input').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); if (!busy) send(); } });
+$('input').addEventListener('paste', e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length){ e.preventDefault(); addFiles(files); }
+});
+$('send').onclick = () => busy ? ctrl?.abort() : send();
+$('attach').onclick = () => $('file').click();
+$('file').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('pending').onclick = e => { const i = e.target.dataset.rm; if (i !== undefined){ pending.splice(+i, 1); renderPending(); updateSend(); } };
+$('newchat').onclick = () => { newChat(); if (mobile()) closeSide(); };
+const mobile = () => window.innerWidth <= 760;
+function closeSide(){ $('side').classList.remove('open'); $('scrim').classList.remove('on'); }
+$('toggle').onclick = () => {
+  if (mobile()){ const o = $('side').classList.toggle('open'); $('scrim').classList.toggle('on', o); }
+  else $('side').classList.toggle('hide');
+};
+$('scrim').onclick = closeSide;
+$('gear').onclick = e => { e.stopPropagation(); $('settings').classList.toggle('hidden'); };
+document.addEventListener('click', e => { if (!$('settings').contains(e.target) && e.target !== $('gear')) $('settings').classList.add('hidden'); });
+$('chats').onclick = e => {
+  const del = e.target.dataset.del;
+  if (del){ if (confirm('Delete this chat?')){ store.chats = store.chats.filter(c => c.id !== del); if (store.current === del) store.current = store.chats[0]?.id || null; save(); renderAll(); } return; }
+  const row = e.target.closest('.chat'); if (row && !busy){ store.current = row.dataset.id; save(); renderAll(); resumePending(); if (mobile()) closeSide(); }
+};
+document.querySelectorAll('.chips button').forEach(b => b.onclick = () => { $('input').value = b.dataset.p; autosize(); $('input').focus(); });
+$('thread').addEventListener('click', e => {
+  if (e.target.tagName === 'IMG'){ $('lightbox').querySelector('img').src = e.target.src; $('lightbox').classList.remove('hidden'); return; }
+  if (e.target.classList.contains('cp')){ navigator.clipboard.writeText(e.target.nextElementSibling.textContent); e.target.textContent = 'Copied'; setTimeout(()=>e.target.textContent='Copy', 1400); return; }
+  const a = e.target.dataset.a; if (!a) return;
+  const el = e.target.closest('.msg'); const idx = [...$('thread').children].indexOf(el); const c = chat();
+  if (a === 'copy'){ navigator.clipboard.writeText(splitThink(c.messages[idx].text || '').ans); e.target.textContent = 'Copied'; setTimeout(()=>e.target.textContent='Copy', 1400); }
+  if (a === 'retry' && !busy) send(idx);
+  if (a === 'word') exportWord(el, e.target);
+});
+$('lightbox').onclick = () => $('lightbox').classList.add('hidden');
+// drag & drop anywhere
+let dragN = 0;
+window.addEventListener('dragenter', e => { e.preventDefault(); dragN++; $('composer').classList.add('drag'); });
+window.addEventListener('dragleave', () => { if (--dragN <= 0){ dragN = 0; $('composer').classList.remove('drag'); } });
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => { e.preventDefault(); dragN = 0; $('composer').classList.remove('drag'); if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
+// settings persistence
+for (const id of ['vision','frames','whisper','system','temp','model','fast']){
+  const el = $(id); const st = settings();
+  if (st[id] !== undefined && id !== 'model' && id !== 'vision') el.value = st[id];
+  el.addEventListener('change', () => { settings()[id] = el.value; save(); });
+}
+// greeting
+const h = new Date().getHours();
+$('greet').textContent = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+
+if (!chat()) newChat(); else { renderAll(); resumePending(); }
+loadVersion();
+loadModels();
+</script>
+</body>
+</html>
