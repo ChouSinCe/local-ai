@@ -175,6 +175,15 @@ button{font:inherit;color:inherit;cursor:pointer}
     <input id="frames" type="number" min="4" max="64" value="12">
     <label for="whisper">Speech model (Whisper)</label>
     <select id="whisper"><option>base</option><option selected>small</option><option>medium</option><option>large-v3-turbo</option></select>
+    <label for="lang">Speech language</label>
+    <select id="lang">
+      <option value="" selected>Auto-detect</option>
+      <option value="en">English</option>
+      <option value="zh">Chinese (Mandarin / Hokkien / Cantonese)</option>
+      <option value="ms">Malay</option>
+      <option value="id">Indonesian</option>
+      <option value="ta">Tamil</option>
+    </select>
     <label for="system">System prompt (applies to every chat)</label>
     <textarea id="system" placeholder="e.g. You are a helpful SAP Basis assistant. Reply in British English."></textarea>
     <label for="fast">Thinking</label>
@@ -493,7 +502,7 @@ async function prepareAttachments(userMsg, aiMsg, aiEl){
       parts.push(`<file name="${p.name}">\n${r.text.slice(0, 200000)}\n</file>`);
     } else if (p.kind === 'media'){
       setStatus(aiEl, `Uploading ${p.name}…`);
-      const opts = {vision: $('vision').value, frames: $('frames').value, whisper: $('whisper').value};
+      const opts = {vision: $('vision').value, frames: $('frames').value, whisper: $('whisper').value, language: $('lang').value};
       const {id} = await (await fetch('/api/media', {method:'POST', body:p.file, headers:{
         'X-Filename':encodeURIComponent(p.name), 'X-Options':encodeURIComponent(JSON.stringify(opts))}})).json();
       const j = await pollJob(id, j => {
@@ -770,7 +779,7 @@ window.addEventListener('dragleave', () => { if (--dragN <= 0){ dragN = 0; $('co
 window.addEventListener('dragover', e => e.preventDefault());
 window.addEventListener('drop', e => { e.preventDefault(); dragN = 0; $('composer').classList.remove('drag'); if (e.dataTransfer.files.length) addFiles([...e.dataTransfer.files]); });
 // settings persistence
-for (const id of ['vision','frames','whisper','system','temp','model','fast']){
+for (const id of ['vision','frames','whisper','lang','system','temp','model','fast']){
   const el = $(id); const st = settings();
   if (st[id] !== undefined && id !== 'model' && id !== 'vision') el.value = st[id];
   el.addEventListener('change', () => { settings()[id] = el.value; save(); });

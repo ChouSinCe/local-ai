@@ -1,6 +1,14 @@
 {
-  "version": "2026.12.02-1",
-  "notes": "First self-updating version: Check for updates, Restart and Stop in Settings.",
-  "files": ["local_ai_chat.py", "chat_ui.html", "read_video.py", "slide_designer.py",
-            "python_runner_mcp.py", "start_local_ai.bat", "setup_local_ai.bat", "remove_autostart.bat"]
+  "version": "2026.12.02-2",
+  "notes": "New: Settings \u2192 Speech language (Auto, English, Chinese incl. Hokkien, Malay, Indonesian, Tamil).",
+  "files": [
+    "local_ai_chat.py",
+    "chat_ui.html",
+    "read_video.py",
+    "slide_designer.py",
+    "python_runner_mcp.py",
+    "start_local_ai.bat",
+    "setup_local_ai.bat",
+    "remove_autostart.bat"
+  ]
 }
