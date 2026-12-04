@@ -202,6 +202,25 @@ button{font:inherit;color:inherit;cursor:pointer}
         <button id="stopBtn">Stop</button>
       </div>
     </div>
+    <div class="upd" id="lmsBox">
+      <div class="updrow"><b>LM Studio</b> <span>on the PC</span></div>
+      <div id="lmsLoaded" class="updmsg">Tap Refresh to see what is loaded.</div>
+      <div class="updbtns">
+        <button id="lmsRefresh">Refresh</button>
+        <button id="lmsUnload">Unload all</button>
+        <button id="lmsRestart">Restart server</button>
+      </div>
+      <label for="lmsModel">Load a downloaded model</label>
+      <select id="lmsModel"><option value="">(tap Refresh)</option></select>
+      <div class="updbtns">
+        <input id="lmsCtx" type="number" min="2048" step="1024" value="16384" title="Context length" style="flex:1;min-width:0">
+        <button id="lmsLoad">Unload others &amp; load</button>
+      </div>
+      <label for="lmsGet">Download a new model</label>
+      <input id="lmsGet" placeholder="e.g. qwen/qwen3-vl-8b">
+      <div class="updbtns"><button id="lmsDownload">Download</button></div>
+      <pre id="lmsLog" class="updmsg hidden" style="max-height:160px;overflow:auto;font-size:12px"></pre>
+    </div>
   </div>
 
   <div id="scroll">
@@ -732,6 +751,65 @@ $('stopBtn').onclick = async () => {
   if (!confirm('Stop Local AI on the PC? You will need the PC (or a restart of Windows) to start it again.')) return;
   try { await fetch('/api/stop', {method:'POST'}); } catch(e){}
   updMsg('Local AI has been stopped.', 'bad');
+};
+
+
+/* ---------- LM Studio remote control ---------- */
+function lmsMsg(text, kind){ const el = $('lmsLoaded'); el.textContent = text; el.className = 'updmsg' + (kind ? ' ' + kind : ''); }
+function lmsLog(text){ const el = $('lmsLog'); el.classList.remove('hidden'); el.textContent = text; el.scrollTop = el.scrollHeight; }
+async function lmsPost(action, body){
+  return (await fetch('/api/lms/' + action, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})})).json();
+}
+async function lmsRefresh(){
+  lmsMsg('Asking LM Studio…');
+  try{
+    const r = await (await fetch('/api/lms/status')).json();
+    if (!r.ok) return lmsMsg(r.error, 'bad');
+    lmsMsg(r.loaded.length ? 'Loaded: ' + r.loaded.map(m => m.id).join(', ') : 'Nothing is loaded.', 'ok');
+    const sel = $('lmsModel'), keep = sel.value;
+    sel.innerHTML = r.models.map(m => `<option value="${esc(m.key)}">${m.vision ? '👁 ' : ''}${esc(m.name)}${m.gb ? ' · ' + m.gb + ' GB' : ''}</option>`).join('') || '<option value="">(no models)</option>';
+    if (keep) sel.value = keep;
+  }catch(e){ lmsMsg('Cannot reach Local AI: ' + e.message, 'bad'); }
+}
+async function lmsFollow(job, doneText){
+  for (;;){
+    await sleep(1500);
+    let j; try { j = await (await fetch('/api/lms/job/' + job)).json(); } catch(e){ continue; }
+    lmsLog(j.log || '…');
+    if (j.done){ lmsMsg(j.ok ? doneText : 'It did not work – see the log below.', j.ok ? 'ok' : 'bad'); loadModels && loadModels(); return lmsRefresh(); }
+  }
+}
+$('lmsRefresh').onclick = lmsRefresh;
+$('lmsUnload').onclick = async () => {
+  if (busy) return alert('Wait until the current answer is finished, or tap Stop first.');
+  lmsMsg('Unloading all models…');
+  try { const r = await lmsPost('unload'); lmsMsg(r.ok ? 'All models unloaded.' : (r.error || r.message), r.ok ? 'ok' : 'bad'); } catch(e){ lmsMsg(e.message, 'bad'); }
+};
+$('lmsRestart').onclick = async () => {
+  if (!confirm('Restart the LM Studio server on the PC? Any answer in progress will stop.')) return;
+  lmsMsg('Restarting LM Studio server…');
+  try { const r = await lmsPost('restart'); lmsMsg(r.ok ? 'LM Studio server restarted.' : (r.error || r.message), r.ok ? 'ok' : 'bad'); } catch(e){ lmsMsg(e.message, 'bad'); }
+};
+$('lmsLoad').onclick = async () => {
+  const model = $('lmsModel').value; if (!model) return lmsRefresh();
+  if (busy) return alert('Wait until the current answer is finished, or tap Stop first.');
+  lmsMsg('Unloading other models…');
+  try{
+    await lmsPost('unload');
+    lmsMsg('Loading ' + model + '… (this can take a minute)');
+    const r = await lmsPost('load', {model, context: +$('lmsCtx').value});
+    if (!r.ok) return lmsMsg(r.error, 'bad');
+    lmsFollow(r.job, model + ' is loaded.');
+  }catch(e){ lmsMsg(e.message, 'bad'); }
+};
+$('lmsDownload').onclick = async () => {
+  const model = $('lmsGet').value.trim(); if (!model) return;
+  lmsMsg('Downloading ' + model + '… you can close this panel, it keeps going on the PC.');
+  try{
+    const r = await lmsPost('download', {model});
+    if (!r.ok) return lmsMsg(r.error, 'bad');
+    lmsFollow(r.job, model + ' downloaded. Pick it above and tap Load.');
+  }catch(e){ lmsMsg(e.message, 'bad'); }
 };
 
 /* ---------- UI wiring ---------- */

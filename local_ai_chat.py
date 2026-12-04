@@ -21,6 +21,7 @@ import base64
 import json
 import os
 import py_compile
+import re
 import shutil
 import sys
 import subprocess
@@ -362,6 +363,83 @@ def save_upload(handler):
     return name, path
 
 
+# ---------- LM Studio remote control (uses LM Studio's own "lms" command-line tool) ----------
+LMS_JOBS = {}
+SAFE_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@:+-]{0,200}$")
+
+
+def find_lms():
+    for c in (shutil.which("lms"), str(Path.home() / ".lmstudio" / "bin" / "lms.exe"),
+              str(Path.home() / ".lmstudio" / "bin" / "lms"), str(Path.home() / ".cache" / "lm-studio" / "bin" / "lms.exe")):
+        if c and Path(c).exists():
+            return c
+    return None
+
+
+def lms_run(args, timeout=60):
+    exe = find_lms()
+    if not exe:
+        raise RuntimeError("LM Studio's 'lms' tool was not found on the PC. Open LM Studio once, then try again.")
+    flags = 0x08000000 if os.name == "nt" else 0          # no console window
+    r = subprocess.run([exe] + args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       timeout=timeout, creationflags=flags)
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def lms_json(args):
+    code, out = lms_run(args + ["--json"], timeout=40)
+    m = re.search(r"(\[.*\]|\{.*\})", out, re.S)
+    try:
+        return json.loads(m.group(1)) if m else []
+    except Exception:
+        return []
+
+
+def lms_status():
+    loaded = lms_json(["ps"])
+    if isinstance(loaded, dict):
+        loaded = loaded.get("models") or loaded.get("data") or []
+    models = lms_json(["ls"])
+    if isinstance(models, dict):
+        models = models.get("models") or models.get("data") or []
+    def key(m): return m.get("modelKey") or m.get("identifier") or m.get("path") or m.get("id") or "?"
+    out_loaded = [{"id": m.get("identifier") or key(m), "key": key(m)} for m in loaded if isinstance(m, dict)]
+    out_models = []
+    for m in models:
+        if not isinstance(m, dict) or (m.get("type") or "llm") == "embedding":
+            continue
+        size = m.get("sizeBytes") or m.get("size") or 0
+        out_models.append({"key": key(m), "name": m.get("displayName") or key(m),
+                           "vision": bool(m.get("vision")), "gb": round(size / 1e9, 1) if size else None})
+    return {"ok": True, "loaded": out_loaded, "models": out_models}
+
+
+def lms_job(args, label, timeout=7200):
+    jid = uuid.uuid4().hex[:10]
+    job = LMS_JOBS[jid] = {"label": label, "log": "", "done": False, "ok": None}
+    def run():
+        exe = find_lms()
+        if not exe:
+            job.update(log="LM Studio's 'lms' tool was not found on the PC.", done=True, ok=False); return
+        log(f"LM Studio: {label}")
+        try:
+            flags = 0x08000000 if os.name == "nt" else 0
+            p = subprocess.Popen([exe] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                 encoding="utf-8", errors="replace", creationflags=flags)
+            start = time.time()
+            for line in p.stdout:
+                line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).replace("\r", "\n")
+                job["log"] = (job["log"] + line)[-4000:]
+                if time.time() - start > timeout:
+                    p.kill(); break
+            p.wait()
+            job.update(done=True, ok=(p.returncode == 0))
+        except Exception as e:  # noqa
+            job.update(log=job["log"] + f"\n{e}", done=True, ok=False)
+    threading.Thread(target=run, daemon=True).start()
+    return jid
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -404,6 +482,14 @@ class Handler(BaseHTTPRequestHandler):
             if not gen:
                 return self.send(404, {"error": "This answer is no longer on the PC (Local AI was restarted)."})
             return self.send(200, {k: gen[k] for k in ("text", "reasoning", "tokens", "done", "error")})
+        if self.path == "/api/lms/status":
+            try:
+                return self.send(200, lms_status())
+            except Exception as e:  # noqa
+                return self.send(200, {"ok": False, "error": str(e)})
+        if self.path.startswith("/api/lms/job/"):
+            job = LMS_JOBS.get(self.path.rsplit("/", 1)[-1])
+            return self.send(200 if job else 404, job or {"error": "unknown job"})
         if self.path.startswith("/api/job/"):
             job = JOBS.get(self.path.rsplit("/", 1)[-1])
             return self.send(200 if job else 404, job or {"error": "unknown job"})
@@ -421,6 +507,31 @@ class Handler(BaseHTTPRequestHandler):
             if res.get("updated"):
                 relaunch()
             return
+        if self.path.startswith("/api/lms/"):
+            body = self.read_json()
+            action = self.path.rsplit("/", 1)[-1]
+            model = str(body.get("model") or "").strip()
+            if action in ("load", "unload", "download") and model and not SAFE_MODEL.match(model):
+                return self.send(200, {"ok": False, "error": "That model name has characters I can't use."})
+            try:
+                if action == "unload":
+                    code, out = lms_run(["unload", model] if model else ["unload", "--all"], timeout=120)
+                    return self.send(200, {"ok": code == 0, "message": out.strip()[-800:] or "Unloaded."})
+                if action == "restart":
+                    lms_run(["server", "stop"], timeout=60)
+                    code, out = lms_run(["server", "start"], timeout=120)
+                    return self.send(200, {"ok": code == 0, "message": out.strip()[-800:] or "LM Studio server restarted."})
+                if action == "load" and model:
+                    args = ["load", model, "-y"]
+                    ctx = int(body.get("context") or 0)
+                    if ctx >= 2048:
+                        args += ["--context-length", str(ctx)]
+                    return self.send(200, {"ok": True, "job": lms_job(args, f"load {model}", timeout=900)})
+                if action == "download" and model:
+                    return self.send(200, {"ok": True, "job": lms_job(["get", model, "-y"], f"download {model}")})
+            except Exception as e:  # noqa
+                return self.send(200, {"ok": False, "error": str(e)})
+            return self.send(400, {"ok": False, "error": "unknown LM Studio action"})
         if self.path == "/api/restart":
             self.send(200, {"ok": True})
             relaunch()

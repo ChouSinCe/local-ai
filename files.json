@@ -1,6 +1,6 @@
 {
- "version": "2026.12.04-1",
- "notes": "Videos: shows LM Studio's real error, automatically uses the vision model that's already loaded (e.g. Gemma 4), and sends fewer frames at a time if the request is too big.",
+ "version": "2026.12.04-2",
+ "notes": "New: \u2699 \u2192 LM Studio section. See what's loaded, unload all, restart the LM Studio server, load a model and download new models \u2013 all from your phone.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",
