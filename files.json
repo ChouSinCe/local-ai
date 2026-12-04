@@ -1,14 +1,14 @@
 {
-  "version": "2026.12.02-2",
-  "notes": "New: Settings \u2192 Speech language (Auto, English, Chinese incl. Hokkien, Malay, Indonesian, Tamil).",
-  "files": [
-    "local_ai_chat.py",
-    "chat_ui.html",
-    "read_video.py",
-    "slide_designer.py",
-    "python_runner_mcp.py",
-    "start_local_ai.bat",
-    "setup_local_ai.bat",
-    "remove_autostart.bat"
-  ]
+ "version": "2026.12.04-1",
+ "notes": "Videos: shows LM Studio's real error, automatically uses the vision model that's already loaded (e.g. Gemma 4), and sends fewer frames at a time if the request is too big.",
+ "files": [
+  "local_ai_chat.py",
+  "chat_ui.html",
+  "read_video.py",
+  "slide_designer.py",
+  "python_runner_mcp.py",
+  "start_local_ai.bat",
+  "setup_local_ai.bat",
+  "remove_autostart.bat"
+ ]
 }

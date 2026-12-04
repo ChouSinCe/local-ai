@@ -43,7 +43,9 @@ def LOG(msg):
 
 
 class VideoError(Exception):
-    pass
+    def __init__(self, msg, code=None):
+        super().__init__(msg)
+        self.code = code
 
 
 # ---------- helpers ----------
@@ -74,7 +76,7 @@ def fmt_time(sec):
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
-def chat(api, model, messages, max_tokens=1200, timeout=900):
+def chat(api, model, messages, max_tokens=4000, timeout=900):
     body = json.dumps({
         "model": model,
         "messages": messages,
@@ -87,6 +89,14 @@ def chat(api, model, messages, max_tokens=1200, timeout=900):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:   # LM Studio answered, but refused: show its real reason
+        try:
+            detail = json.loads(e.read().decode("utf-8", "replace")).get("error")
+            detail = detail.get("message") if isinstance(detail, dict) else detail
+        except Exception:
+            detail = None
+        raise VideoError(f"LM Studio refused the request for model '{model}' "
+                         f"(HTTP {e.code}): {detail or e.reason}", code=e.code)
     except urllib.error.URLError as e:
         raise VideoError(f"Cannot reach LM Studio at {api} ({e}). "
                          f"Start it: LM Studio -> Settings -> Local Model API -> Start server.")
@@ -153,22 +163,54 @@ def transcribe(video, out_dir, whisper_model, language):
         return ""
 
 
+def loaded_vision_model(api):
+    """The vision model LM Studio has loaded right now (None if unknown)."""
+    try:
+        base = api.rsplit("/v1", 1)[0]
+        with urllib.request.urlopen(f"{base}/api/v0/models", timeout=10) as resp:
+            models = json.loads(resp.read().decode("utf-8")).get("data", [])
+        for m in models:
+            if m.get("state") == "loaded" and m.get("type") == "vlm":
+                return m.get("id")
+    except Exception:
+        pass
+    return None
+
+
 def describe_frames(api, model, frames, batch):
-    notes = []
-    for i in range(0, len(frames), batch):
+    notes, i, switched = [], 0, False
+    while i < len(frames):
         chunk = frames[i:i + batch]
-        content = [{"type": "text", "text":
-                    "These are frames from one video, in time order. For each frame, "
-                    "describe briefly what is shown (people, actions, screen content, any "
-                    "readable text). Start each line with its timestamp.\n" +
-                    "\n".join(f"Frame {j + 1} = {fmt_time(t)}" for j, (t, _) in enumerate(chunk))}]
-        for t, path in chunk:
-            b64 = base64.b64encode(path.read_bytes()).decode("ascii")
-            content.append({"type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
-        LOG(f"  frames {i + 1}-{i + len(chunk)} of {len(frames)}...")
-        notes.append(chat(api, model, [{"role": "user", "content": content}], max_tokens=800))
+        try:
+            notes.append(_describe_chunk(api, model, chunk, i, len(frames)))
+            i += len(chunk)
+        except VideoError as e:
+            if getattr(e, "code", None) not in (400, 404, 500):
+                raise
+            other = None if switched else loaded_vision_model(api)
+            if other and other != model:          # use the vision model that is already loaded
+                LOG(f"  '{model}' failed ({e}); using loaded model '{other}' instead")
+                model, switched = other, True
+            elif batch > 1:                        # too many pictures at once: send fewer
+                batch = max(1, batch // 2)
+                LOG(f"  request too big, retrying with {batch} frame(s) at a time")
+            else:
+                raise
     return "\n".join(notes)
+
+
+def _describe_chunk(api, model, chunk, i, total):
+    content = [{"type": "text", "text":
+                "These are frames from one video, in time order. For each frame, "
+                "describe briefly what is shown (people, actions, screen content, any "
+                "readable text). Start each line with its timestamp.\n" +
+                "\n".join(f"Frame {j + 1} = {fmt_time(t)}" for j, (t, _) in enumerate(chunk))}]
+    for t, path in chunk:
+        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        content.append({"type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+    LOG(f"  frames {i + 1}-{i + len(chunk)} of {total}...")
+    return chat(api, model, [{"role": "user", "content": content}], max_tokens=3000)
 
 
 def summarise(api, model, video_name, duration, visual, transcript, question):
