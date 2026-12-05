@@ -525,6 +525,19 @@ def stt_transcribe(wav_bytes, language="en", prompt=""):
 
 REEL_JOBS = {}
 REEL_LOCK = threading.Lock()
+AUDIO_EXT = {".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".opus"}
+STYLE_KEYS = ("title", "music", "colour", "denoise", "subs", "lang")
+
+
+def style_from(body):
+    st = {}
+    for k in STYLE_KEYS:
+        if k in body:
+            v = body[k]
+            st[k] = bool(v) if k in ("colour", "denoise", "subs") else str(v or "").strip()
+    if st.get("music") and Path(st["music"]).name != st["music"]:
+        st["music"] = Path(st["music"]).name          # only files inside the trip folder
+    return st
 MEDIA_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp",
              ".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".avi", ".mkv", ".3gp"}
 
@@ -540,7 +553,7 @@ def reel_browse(path):
     p = Path(path)
     if not p.is_dir():
         raise ValueError(f"Not a folder: {path}")
-    folders, media = [], 0
+    folders, media, audio = [], 0, []
     try:
         for e in sorted(os.scandir(p), key=lambda e: e.name.lower()):
             try:
@@ -548,12 +561,14 @@ def reel_browse(path):
                     folders.append(e.name)
                 elif e.is_file() and Path(e.name).suffix.lower() in MEDIA_EXT:
                     media += 1
+                elif e.is_file() and Path(e.name).suffix.lower() in AUDIO_EXT:
+                    audio.append(e.name)
             except OSError:
                 pass
     except PermissionError:
         raise ValueError(f"No permission to open {path}")
     parent = str(p.parent) if p.parent != p else ("" if os.name == "nt" else None)
-    return {"path": str(p), "parent": parent, "folders": folders, "media": media,
+    return {"path": str(p), "parent": parent, "folders": folders, "media": media, "audio": audio,
             "has_video": (p / "_reel" / f"{p.name}_highlights.mp4").exists()}
 
 
@@ -589,9 +604,9 @@ def reel_upload(handler):
     length = int(handler.headers.get("Content-Length", 0))
     name = clean_name(Path(unquote(handler.headers.get("X-Filename", ""))).name, "")
     folder = trip_dir(unquote(handler.headers.get("X-Trip", "")))
-    if not name or Path(name).suffix.lower() not in MEDIA_EXT:
+    if not name or Path(name).suffix.lower() not in MEDIA_EXT | AUDIO_EXT:
         handler.rfile.read(length)
-        return handler.send(200, {"ok": False, "error": f"Not a photo or video: {name or '?'}"})
+        return handler.send(200, {"ok": False, "error": f"Not a photo, video or music file: {name or '?'}"})
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / name
     if dest.exists() and dest.stat().st_size != length:      # same name, different file
@@ -628,6 +643,7 @@ def reel_public(job):
     out = {k: job.get(k) for k in ("id", "folder", "status", "error", "progress", "started", "finished")}
     out["log"] = job["log"][-60:]
     out["video"] = bool(job.get("out"))
+    out["style"] = (job.get("plan") or {}).get("style")
     plan = job.get("plan") or {}
     out["items"] = [{k: it.get(k) for k in ("id", "type", "time", "score", "desc", "dur", "keep")}
                     | {"name": Path(it["src"]).name} for it in plan.get("items", [])]
@@ -786,7 +802,7 @@ def reel_post(handler):
         REEL_JOBS[jid] = job
         opts = {"length": float(body.get("length") or 180), "min_score": float(body.get("minScore") or 5),
                 "model": body.get("model") or None, "no_ai": bool(body.get("noAi")),
-                "tz": float(body["tz"]) if body.get("tz") not in (None, "") else None}
+                "tz": float(body["tz"]) if body.get("tz") not in (None, "") else None, **style_from(body)}
         threading.Thread(target=reel_run, args=(job, opts), daemon=True).start()
         return handler.send(200, {"ok": True, "id": jid})
     job = REEL_JOBS.get(parts[4] if len(parts) > 4 else "")
@@ -798,6 +814,7 @@ def reel_post(handler):
     if action == "render":
         if job["status"] == "running":
             return handler.send(200, {"ok": False, "error": "Still working - wait or stop it first."})
+        job["plan"]["style"] = {**(job["plan"].get("style") or {}), **style_from(body)}
         keep = set(body.get("keep") or [])
         for it in job["plan"]["items"]:
             it["keep"] = it["id"] in keep

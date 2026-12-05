@@ -395,20 +395,27 @@ def analyze_video(path: Path, key: str, opt, scorer: Scorer, thumbs: Path):
 
 # ------------------------------------------------------------------------- choosing
 def build_candidates(photos, videos, opt):
+    """Lengths vary with how good the moment is, so the video doesn't feel mechanical:
+    photos 2-3.5 s, video clips 3.5-7.5 s (best moments get the most time)."""
     items = []
     for m in photos:
         if m.get("junk") or m["score"] < opt["min_score"]:
             continue
+        d = round(min(3.5, max(2.0, 2.0 + (m["score"] - 5) * 0.35)), 2)
         items.append({"id": m["id"], "type": "photo", "src": m["src"], "time": m["time"],
-                      "score": m["score"], "desc": m["desc"], "dur": opt["photo"]})
+                      "score": m["score"], "desc": m["desc"], "dur": d})
     for v in videos:
         t0 = dt.datetime.fromisoformat(v["time"])
         for c in v["clips"]:
             if c.get("junk") or c["score"] < opt["min_score"]:
                 continue
+            want = min(7.5, max(3.5, 3.5 + (c["score"] - 5) * 0.8))
+            want = min(want, max(1.0, v["dur"] - 0.2))
+            centre = c["start"] + c["dur"] / 2
+            start = min(max(0.0, centre - want / 2), max(0.0, v["dur"] - want - 0.1))
             items.append({"id": c["id"], "type": "clip", "src": v["src"], "video": v["id"],
-                          "time": (t0 + dt.timedelta(seconds=c["start"])).isoformat(),
-                          "start": c["start"], "dur": c["dur"], "hdr": v.get("hdr", False),
+                          "time": (t0 + dt.timedelta(seconds=start)).isoformat(),
+                          "start": round(start, 2), "dur": round(want, 2), "hdr": v.get("hdr", False),
                           "has_audio": v["has_audio"], "score": round(c["score"] + 0.5, 2),
                           "desc": c["desc"]})
     return items
@@ -442,15 +449,232 @@ def select_items(items, target, max_per_video=2):
     return chosen, spares
 
 
+# ------------------------------------------------------------- opening / ending shot
+SCENE_WORDS = ("entrance", "sign", "view", "landscape", "skyline", "arriv", "gate", "building",
+               "beach", "street", "aerial", "panorama", "scenery", "landmark", "welcome")
+HAPPY_WORDS = ("smil", "laugh", "group", "together", "family", "hug", "wave", "sunset", "goodbye",
+               "cheer", "happy", "celebrat", "cake")
+
+
+def choose_bookends(chosen, scorer, log):
+    """Mark the best opening shot (sets the scene) and ending shot (happy / group / sunset)."""
+    for it in chosen:
+        it.pop("role", None)
+    if len(chosen) < 3:
+        return
+    order = sorted(chosen, key=lambda x: x["time"])
+    pick = None
+    if scorer.enabled:
+        lines = "\n".join(f"{i + 1}. {'photo' if it['type'] == 'photo' else 'video'} "
+                          f"{it['time'][:16].replace('T', ' ')} - {it['desc']}" for i, it in enumerate(order))
+        prompt = ("These are the shots chosen for a family highlight video, in time order.\n"
+                  f"{lines}\n\nChoose the best OPENING shot (sets the scene: the place, arriving, an "
+                  "entrance or sign, a wide view) and the best ENDING shot (a happy moment: smiling "
+                  "group, hug, wave goodbye, sunset). Reply with JSON only, like "
+                  '{"opening": 3, "ending": 12}')
+        try:
+            txt = rv.chat(scorer.api, scorer.model, [{"role": "user", "content": prompt}],
+                          max_tokens=800, timeout=300)
+            m = re.search(r"\{.*?\}", txt, re.S)
+            d = json.loads(m.group(0)) if m else {}
+            o, e = int(d.get("opening", 0)) - 1, int(d.get("ending", 0)) - 1
+            if 0 <= o < len(order) and 0 <= e < len(order) and o != e:
+                pick = (order[o], order[e])
+        except Exception as ex:  # noqa
+            log(f"Opening/ending choice by AI failed ({str(ex)[:120]}); using a simple rule")
+    if not pick:
+        first_day, last_day = order[0]["time"][:10], order[-1]["time"][:10]
+
+        def best(cands, words):
+            hit = [c for c in cands if any(w in (c["desc"] or "").lower() for w in words)]
+            return max(hit or cands, key=lambda c: c["score"])
+        op = best([c for c in order if c["time"][:10] == first_day], SCENE_WORDS)
+        rest = [c for c in order if c["time"][:10] == last_day and c is not op] or [c for c in order if c is not op]
+        pick = (op, best(rest, HAPPY_WORDS))
+    pick[0]["role"], pick[1]["role"] = "opening", "ending"
+    log(f"Opening shot: {pick[0]['desc']}  |  Ending shot: {pick[1]['desc']}")
+
+
+def play_order(items):
+    rank = {"opening": 0, "ending": 2}
+    return sorted(items, key=lambda x: (rank.get(x.get("role"), 1), x["time"]))
+
+
+# ------------------------------------------------------------------ colour fixing
+def colour_params(rgb):
+    """Gentle auto levels + white balance + brightness from a small RGB image (numpy uint8)."""
+    a = rgb.reshape(-1, 3).astype(np.float32) / 255.0
+    lo = np.clip(np.percentile(a, 0.5, axis=0), 0, 0.15) * 0.7
+    hi = 1 - (1 - np.clip(np.percentile(a, 99.5, axis=0), 0.75, 1)) * 0.7
+    # keep warm/cool casts mostly (sunsets): only half-correct the difference between channels
+    lo = lo.mean() + (lo - lo.mean()) * 0.5
+    hi = hi.mean() + (hi - hi.mean()) * 0.5
+    st = np.clip((a - lo) / np.maximum(hi - lo, 0.2), 0, 1)
+    mean = float((st @ np.array([0.299, 0.587, 0.114], np.float32)).mean())
+    gamma = 1.0
+    if mean < 0.40:
+        gamma = float(np.clip((0.45 / max(mean, 0.05)) ** 0.5, 1.0, 1.35))
+    elif mean > 0.62:
+        gamma = float(np.clip((0.55 / mean) ** 0.5, 0.88, 1.0))
+    return {"lo": [round(float(x), 4) for x in lo], "hi": [round(float(x), 4) for x in hi],
+            "gamma": round(gamma, 3)}
+
+
+def colour_pil(im):
+    p = colour_params(np.asarray(im.resize((160, 90)) if im.width > 160 else im))
+    a = np.asarray(im, np.float32) / 255.0
+    lo, hi = np.array(p["lo"], np.float32), np.array(p["hi"], np.float32)
+    a = np.clip((a - lo) / (hi - lo), 0, 1) ** (1 / p["gamma"])
+    out = Image.fromarray((a * 255 + 0.5).astype(np.uint8))
+    return ImageEnhance.Color(out).enhance(1.08)
+
+
+def colour_filter(p):
+    (rl, gl, bl), (rh, gh, bh) = p["lo"], p["hi"]
+    return (f"colorlevels=rimin={rl}:gimin={gl}:bimin={bl}:rimax={rh}:gimax={gh}:bimax={bh},"
+            f"eq=gamma={p['gamma']}:saturation=1.08,")
+
+
+# --------------------------------------------------------------------- text pictures
+FONT_FILES = {
+    "bold": ["C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+    "regular": ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
+    "cjk": ["C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"],
+}
+
+
+def font(size, text="", kind="bold"):
+    from PIL import ImageFont
+    files = (FONT_FILES["cjk"] if re.search(r"[\u3000-\u9fff\uac00-\ud7af]", text) else []) + FONT_FILES[kind]
+    for f in files:
+        if os.path.exists(f):
+            try:
+                return ImageFont.truetype(f, size)
+            except OSError:
+                pass
+    try:
+        return ImageFont.load_default(size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def wrap(draw, text, fnt, width):
+    words = text.split() if " " in text else list(text)
+    joiner = " " if " " in text else ""
+    lines, cur = [], ""
+    for w in words:
+        t = (cur + joiner + w) if cur else w
+        if draw.textlength(t, font=fnt) <= width or not cur:
+            cur = t
+        else:
+            lines.append(cur)
+            cur = w
+    return lines + ([cur] if cur else [])
+
+
+def subtitle_png(text, out: Path):
+    from PIL import ImageDraw
+    fnt = font(52, text, "bold")
+    probe_draw = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
+    lines = wrap(probe_draw, text, fnt, 1500)[:2]
+    lh = 66
+    w = int(max(probe_draw.textlength(l, font=fnt) for l in lines)) + 56
+    h = lh * len(lines) + 30
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle([0, 0, w - 1, h - 1], radius=18, fill=(0, 0, 0, 150))
+    for i, l in enumerate(lines):
+        x = (w - d.textlength(l, font=fnt)) / 2
+        d.text((x, 12 + i * lh), l, font=fnt, fill=(255, 255, 255, 255))
+    im.save(out)
+
+
+def date_range(items):
+    ds = sorted({dt.date.fromisoformat(i["time"][:10]) for i in items})
+    if not ds:
+        return ""
+    a, b = ds[0], ds[-1]
+    if a == b:
+        return f"{a.day} {a:%b %Y}"
+    if (a.year, a.month) == (b.year, b.month):
+        return f"{a.day} – {b.day} {b:%b %Y}"
+    if a.year == b.year:
+        return f"{a.day} {a:%b} – {b.day} {b:%b %Y}"
+    return f"{a:%b %Y} – {b:%b %Y}"
+
+
+def title_card(title, sub, background: Image.Image, out: Path):
+    """2x-size title picture: blurred, darkened first shot with the title in the middle."""
+    from PIL import ImageDraw
+    cw, ch = W * 2, H * 2
+    bg = ImageOps.fit(background.convert("RGB"), (cw // 4, ch // 4), Image.BILINEAR)
+    bg = bg.filter(ImageFilter.GaussianBlur(5)).resize((cw, ch), Image.BILINEAR)
+    bg = ImageEnhance.Brightness(bg).enhance(0.5)
+    d = ImageDraw.Draw(bg)
+    f1 = font(230, title, "bold")
+    lines = wrap(d, title, f1, cw - 400)[:3]
+    lh = 270
+    f2 = font(96, sub, "regular")
+    total = lh * len(lines) + (150 if sub else 0)
+    y = (ch - total) / 2
+    for l in lines:
+        x = (cw - d.textlength(l, font=f1)) / 2
+        d.text((x + 6, y + 6), l, font=f1, fill=(0, 0, 0))
+        d.text((x, y), l, font=f1, fill=(255, 255, 255))
+        y += lh
+    if sub:
+        x = (cw - d.textlength(sub, font=f2)) / 2
+        d.text((x, y + 40), sub, font=f2, fill=(235, 225, 210))
+    bg.save(out, "JPEG", quality=92)
+
+
+# ------------------------------------------------------------------------ subtitles
+_WHISPER = {}
+JUNK_TEXT = re.compile(r"^(thank(s| you)( for watching)?|subscribe|you|\W*)[.!]*$", re.I)
+
+
+def whisper_model(name):
+    if name not in _WHISPER:
+        from faster_whisper import WhisperModel
+        _WHISPER[name] = WhisperModel(name, device="cpu", compute_type="int8")
+    return _WHISPER[name]
+
+
+def transcribe_clip(it, style):
+    a = run(["ffmpeg", "-v", "error", "-ss", f"{it['start']:.2f}", "-t", f"{it['dur']:.2f}", "-i", it["src"],
+             "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], check=False).stdout
+    audio = np.frombuffer(a, np.int16).astype(np.float32) / 32768.0
+    if len(audio) < 16000 * 0.6:
+        return []
+    segs, _ = whisper_model(style.get("whisper") or "small").transcribe(
+        audio, language=style.get("lang") or None, beam_size=3, vad_filter=True,
+        condition_on_previous_text=False)
+    out = []
+    for s in segs:
+        text = s.text.strip()
+        if (s.no_speech_prob > 0.6 or s.avg_logprob < -1.0 or len(text) < 2
+                or JUNK_TEXT.match(text)):
+            continue
+        out.append([round(max(0.0, s.start), 2), round(min(it["dur"], s.end + 0.3), 2), text[:120]])
+    return out
+
+
 # ------------------------------------------------------------------------ rendering
 ENC = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
        "-r", str(FPS), "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+STYLE_DEFAULT = {"title": "", "music": "", "colour": True, "denoise": True, "subs": True,
+                 "whisper": "small", "lang": ""}
 
 
-def compose_photo(src: str, out: Path):
+def compose_photo(src: str, out: Path, colour=True):
     """Blurred fill background + the whole photo centred (2x size for a smooth zoom)."""
     with Image.open(src) as im0:
         im = ImageOps.exif_transpose(im0).convert("RGB")
+    if colour:
+        im = colour_pil(im)
     cw, ch = W * 2, H * 2
     bg = ImageOps.fit(im.copy(), (cw // 8, ch // 8), Image.BILINEAR)
     bg = bg.filter(ImageFilter.GaussianBlur(6)).resize((cw, ch), Image.BILINEAR)
@@ -460,64 +684,144 @@ def compose_photo(src: str, out: Path):
     bg.save(out, "JPEG", quality=92)
 
 
-def render_photo(it, idx, seg: Path):
+def render_photo(it, idx, seg: Path, style):
     d = it["dur"]
     n = int(round(d * FPS))
-    img = seg.with_suffix(".jpg")
-    compose_photo(it["src"], img)
+    if it.get("prepared"):
+        img = Path(it["src"])
+    else:
+        img = seg.with_suffix(".jpg")
+        compose_photo(it["src"], img, style["colour"])
     zoom = f"min(1+0.08*on/{n},1.08)" if idx % 2 == 0 else f"max(1.08-0.08*on/{n},1)"
+    fin = 0.6 if it.get("prepared") else 0.25
     vf = (f"[0:v]zoompan=z='{zoom}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={n}:"
           f"s={W}x{H}:fps={FPS},setsar=1,format=yuv420p,"
-          f"fade=t=in:st=0:d=0.25,fade=t=out:st={d - 0.25:.2f}:d=0.25[v]")
+          f"fade=t=in:st=0:d={fin},fade=t=out:st={d - 0.3:.2f}:d=0.3[v]")
     run(["ffmpeg", "-y", "-v", "error", "-i", img, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
          "-filter_complex", vf, "-map", "[v]", "-map", "1:a", "-t", f"{d:.2f}", *ENC, seg])
-    img.unlink(missing_ok=True)
+    if not it.get("prepared"):
+        img.unlink(missing_ok=True)
 
 
-def render_clip(it, seg: Path):
+def render_clip(it, seg: Path, style, work: Path):
     d = it["dur"]
-    fit = (f"split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,"
-           f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.08[bg];"
-           f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
-           f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps={FPS},setsar=1,format=yuv420p,"
-           f"fade=t=in:st=0:d=0.25,fade=t=out:st={d - 0.25:.2f}:d=0.25[v]")
+    col = ""
+    if style["colour"]:
+        th = work / "thumbs" / f"{it['id']}.jpg"
+        if th.exists():
+            with Image.open(th) as im:
+                col = colour_filter(colour_params(np.asarray(im.convert("RGB").resize((160, 90)))))
+    extra = [] if it["has_audio"] else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    subs = it.get("subs") or []
+    sub_inputs, first_sub = [], 1 + len(extra) // 4
+    for k, (a, b, text) in enumerate(subs):
+        png = seg.parent / f"{seg.stem}_s{k}.png"
+        subtitle_png(text, png)
+        sub_inputs += ["-loop", "1", "-t", f"{d:.2f}", "-i", png]
+    v = (f"split[a][b];[a]scale=480:270:force_original_aspect_ratio=increase,crop=480:270,"
+         f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.08[bg];"
+         f"[b]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];"
+         f"[bg][fg]overlay=(W-w)/2:(H-h)/2,fps={FPS},setsar=1[s0]")
+    for k, (a, b, _) in enumerate(subs):
+        v += (f";[s{k}][{first_sub + k}:v]overlay=(W-w)/2:H-h-70:"
+              f"enable='between(t,{a},{b})'[s{k + 1}]")
+    v += f";[s{len(subs)}]format=yuv420p,fade=t=in:st=0:d=0.25,fade=t=out:st={d - 0.25:.2f}:d=0.25[v]"
     tonemap = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
                "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,")
     a_in = "[0:a]" if it["has_audio"] else "[1:a]"
-    af = (f"{a_in}aresample=48000,aformat=channel_layouts=stereo,"
+    den = "afftdn=nf=-25," if style["denoise"] and it["has_audio"] else ""
+    af = (f"{a_in}{den}aresample=48000,aformat=channel_layouts=stereo,"
           f"afade=t=in:st=0:d=0.15,afade=t=out:st={d - 0.15:.2f}:d=0.15[a]")
-    extra = [] if it["has_audio"] else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
 
     def attempt(pre):
         run(["ffmpeg", "-y", "-v", "error", "-ss", f"{it['start']:.2f}", "-t", f"{d:.2f}",
-             "-i", it["src"], *extra, "-filter_complex", f"[0:v]{pre}{fit};{af}",
+             "-i", it["src"], *extra, *sub_inputs, "-filter_complex", f"[0:v]{pre}{col}{v};{af}",
              "-map", "[v]", "-map", "[a]", "-t", f"{d:.2f}", *ENC, seg])
-    if it.get("hdr"):
+    try:
+        if it.get("hdr"):
+            try:
+                return attempt(tonemap)
+            except RuntimeError:
+                pass
+        attempt("")
+    finally:
+        for p in seg.parent.glob(f"{seg.stem}_s*.png"):
+            p.unlink(missing_ok=True)
+
+
+def add_subtitles(items, work: Path, style, log, stop):
+    if not style["subs"]:
+        return
+    try:
+        import faster_whisper  # noqa: F401
+    except ImportError:
+        log("Subtitles skipped: faster-whisper is not installed (run setup_local_ai.bat)")
+        return
+    cache_path = work / "subs.json"
+    cache = load_json(cache_path, {})
+    clips = [i for i in items if i["type"] == "clip" and i["has_audio"]]
+    todo = [i for i in clips if f"{i['id']}|{i['start']}|{i['dur']}|{style['lang']}" not in cache]
+    if todo:
+        log(f"Writing subtitles for {len(todo)} clips (speech-to-text)")
+    for n, it in enumerate(todo, 1):
+        if stop():
+            raise Stopped()
         try:
-            return attempt(tonemap)
-        except RuntimeError:
-            pass
-    attempt("")
+            cache[f"{it['id']}|{it['start']}|{it['dur']}|{style['lang']}"] = transcribe_clip(it, style)
+        except Exception as e:  # noqa
+            log(f"Subtitles skipped - speech-to-text failed: {str(e)[:150]}")
+            break
+        if n % 5 == 0:
+            save_json(cache_path, cache)
+    save_json(cache_path, cache)
+    for it in clips:
+        it["subs"] = cache.get(f"{it['id']}|{it['start']}|{it['dur']}|{style['lang']}", [])
 
 
 def render(plan, folder, log, stop=lambda: False, progress=lambda f: None, jobs=3):
     work = work_dir(folder)
-    items = sorted([i for i in plan["items"] if i.get("keep")], key=lambda x: x["time"])
+    style = {**STYLE_DEFAULT, **(plan.get("style") or {})}
+    items = play_order([dict(i) for i in plan["items"] if i.get("keep")])
     if not items:
         raise ValueError("Nothing is ticked to put in the video.")
     segdir = work / "segments"
     segdir.mkdir(exist_ok=True)
+    add_subtitles(items, work, style, log, stop)
+
+    if style["title"].strip():
+        first = items[0]
+        if first["type"] == "photo":
+            with Image.open(first["src"]) as im0:
+                bg = ImageOps.exif_transpose(im0).convert("RGB")
+        else:
+            j = grab_frame(Path(first["src"]), first["start"] + first["dur"] / 2, 1280)
+            import io
+            bg = Image.open(io.BytesIO(j)).convert("RGB") if j else Image.new("RGB", (16, 9), (40, 40, 40))
+        sub = style.get("subtitle") or date_range(items)
+        tkey = short_id(f"{style['title']}|{sub}|{first['id']}")
+        tjpg = segdir / f"title_{tkey}.jpg"
+        if not tjpg.exists():
+            title_card(style["title"].strip(), sub, bg, tjpg)
+        items.insert(0, {"id": f"title_{tkey}", "type": "photo", "src": str(tjpg), "dur": 3.5,
+                         "prepared": True, "time": items[0]["time"]})
     log(f"Making the video: {len(items)} pieces, about {fmt_dur(sum(i['dur'] for i in items))}")
+
+    look = f"{int(style['colour'])}{int(style['denoise'])}"
 
     def one(arg):
         idx, it = arg
         if stop():
             raise Stopped()
-        tag = f"{it['id']}_{it.get('start', 0)}_{it['dur']}_{idx % 2 if it['type'] == 'photo' else 0}"
+        subs = json.dumps(it.get("subs") or [])
+        tag = (f"{it['id']}_{it.get('start', 0)}_{it['dur']}_{idx % 2 if it['type'] == 'photo' else 0}"
+               f"_{look}_{subs}")
         seg = segdir / f"seg_{short_id(tag)}.mp4"
         if not seg.exists():
             tmp = segdir / f"tmp_{seg.name}"
-            (render_photo(it, idx, tmp) if it["type"] == "photo" else render_clip(it, tmp))
+            if it["type"] == "photo":
+                render_photo(it, idx, tmp, style)
+            else:
+                render_clip(it, tmp, style, work)
             os.replace(tmp, seg)
         return seg
 
@@ -525,18 +829,36 @@ def render(plan, folder, log, stop=lambda: False, progress=lambda f: None, jobs=
     with ThreadPoolExecutor(max_workers=jobs) as ex:
         for i, seg in enumerate(ex.map(one, enumerate(items)), 1):
             segs.append(seg)
-            progress(0.8 + 0.18 * i / len(items))
+            progress(0.8 + 0.17 * i / len(items))
             if i % 10 == 0 or i == len(items):
                 log(f"  {i}/{len(items)} pieces done")
     lst = work / "concat.txt"
     lst.write_text("".join(f"file '{s.resolve().as_posix()}'\n" for s in segs), encoding="utf-8")
     joined = work / "joined_tmp.mp4"
     run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", joined])
-    log("Evening out the sound levels")
     out = out_path(folder)
-    run(["ffmpeg", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
-         "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k",
-         "-ar", "48000", "-movflags", "+faststart", out])
+    total = sum(i["dur"] for i in items)
+    music = style.get("music") or ""
+    if music and not os.path.isabs(music):
+        music = str(Path(folder) / music)
+    if music and os.path.exists(music):
+        log(f"Adding music: {Path(music).name} (quieter when people talk)")
+        fc = (f"[0:a]asplit=2[voice][key];"
+              f"[1:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.35,"
+              f"afade=t=in:st=0:d=1.5,afade=t=out:st={max(0.0, total - 3):.2f}:d=3[m];"
+              f"[m][key]sidechaincompress=threshold=0.015:ratio=10:attack=15:release=500[duck];"
+              f"[voice][duck]amix=inputs=2:duration=first:normalize=0,"
+              f"loudnorm=I=-16:TP=-1.5:LRA=11[a]")
+        run(["ffmpeg", "-y", "-v", "error", "-i", joined, "-stream_loop", "-1", "-i", music,
+             "-filter_complex", fc, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
+             "-b:a", "192k", "-ar", "48000", "-t", f"{total:.2f}", "-movflags", "+faststart", out])
+    else:
+        if music:
+            log(f"Music file not found: {music}")
+        log("Evening out the sound levels")
+        run(["ffmpeg", "-y", "-v", "error", "-i", joined, "-c:v", "copy",
+             "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:a", "aac", "-b:a", "192k",
+             "-ar", "48000", "-movflags", "+faststart", out])
     joined.unlink(missing_ok=True)
     progress(1.0)
     log(f"Done: {out}")
@@ -547,8 +869,9 @@ def render(plan, folder, log, stop=lambda: False, progress=lambda f: None, jobs=
 def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, api=rv.DEFAULT_API):
     """Analyse + pick + render. Returns (plan, output path). opt keys: length, photo, clip,
     min_score, model, tz, no_ai, plan_only."""
-    opt = {"length": 180, "photo": 2.5, "clip": 5.0, "min_score": 5.0, "model": None,
+    opt = {"length": 180, "clip": 5.0, "min_score": 5.0, "model": None,
            "tz": None, "no_ai": False, "plan_only": False, **{k: v for k, v in opt.items() if v is not None}}
+    style = {k: opt.get(k, STYLE_DEFAULT[k]) for k in STYLE_DEFAULT}
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
             raise ValueError("ffmpeg is not installed. Run: winget install Gyan.FFmpeg, then restart Local AI.")
@@ -658,11 +981,12 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
 
     # 4. pick
     chosen, spares = select_items(build_candidates(uniq, videos, opt), opt["length"], opt["per_video"])
+    choose_bookends(chosen, scorer, log)
     for it in chosen:
         it["keep"] = True
     for it in spares[:40]:
         it["keep"] = False
-    plan = {"folder": str(root), "length": opt["length"], "items": chosen + spares[:40]}
+    plan = {"folder": str(root), "length": opt["length"], "style": style, "items": chosen + spares[:40]}
     save_json(work / "plan.json", plan)
     n_clips = sum(1 for i in chosen if i["type"] == "clip")
     log(f"Picked {len(chosen) - n_clips} photos + {n_clips} video clips over "
@@ -687,6 +1011,11 @@ def main():
     ap.add_argument("--model", help="LM Studio vision model (default: the loaded one)")
     ap.add_argument("--api", default=rv.DEFAULT_API)
     ap.add_argument("--video-tz-offset", type=float, help="trip time zone in hours, e.g. 9 for Japan")
+    ap.add_argument("--title", default="", help='title card text, e.g. "Adventure Cove 2018"')
+    ap.add_argument("--music", default="", help="music file (mp3/m4a), quieter when people talk")
+    ap.add_argument("--no-subs", action="store_true")
+    ap.add_argument("--no-colour", action="store_true")
+    ap.add_argument("--no-denoise", action="store_true")
     ap.add_argument("--no-ai", action="store_true")
     ap.add_argument("--plan-only", action="store_true")
     ap.add_argument("--render-only", action="store_true", help="re-render from the edited _reel/plan.json")
@@ -697,7 +1026,9 @@ def main():
             render(load_json(work_dir(a.folder) / "plan.json", {"items": []}), a.folder, log)
         else:
             make(a.folder, {"length": a.length, "min_score": a.min_score, "model": a.model,
-                            "tz": a.video_tz_offset, "no_ai": a.no_ai, "plan_only": a.plan_only},
+                            "tz": a.video_tz_offset, "no_ai": a.no_ai, "plan_only": a.plan_only,
+                            "title": a.title, "music": a.music, "subs": not a.no_subs,
+                            "colour": not a.no_colour, "denoise": not a.no_denoise},
                  log, api=a.api)
     except (ValueError, Stopped) as e:
         sys.exit(str(e))

@@ -149,6 +149,9 @@ button{font:inherit;color:inherit;cursor:pointer}
 #rupstatus{font-size:13px;color:var(--mute);margin-top:8px}
 #rupbar{height:6px;background:var(--panel);border-radius:6px;overflow:hidden;margin-top:8px}
 #rupbar div{height:100%;background:var(--acc);width:0;transition:width .3s}
+#reel .chk{display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;font-size:14px}
+#reel .chk label{display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:14px}
+#reel .chk input{width:18px;height:18px;accent-color:var(--acc)}
 #rbar{height:8px;background:var(--panel);border-radius:6px;overflow:hidden;margin:14px 0 6px}
 #rbar div{height:100%;background:var(--acc);width:0;transition:width .4s}
 #rstatus{font-size:14px}
@@ -285,6 +288,15 @@ button{font:inherit;color:inherit;cursor:pointer}
       <input id="rupfiles" type="file" accept="image/*,video/*" multiple class="hidden">
       <input id="rupfiles2" type="file" multiple class="hidden">
       <div id="rupprog" class="hidden"><div id="rupbar"><div></div></div><div id="rupstatus"></div></div>
+    </div>
+    <label>Title at the start (leave empty for none)</label>
+    <input id="rtitle" placeholder="e.g. Adventure Cove 2018">
+    <label>Background music (an mp3 / m4a in the trip folder – upload it with 📁 From phone files)</label>
+    <select id="rmusic"><option value="">No music – original sound only</option></select>
+    <div class="chk">
+      <label><input type="checkbox" id="rcolour" checked> Fix brightness &amp; colour</label>
+      <label><input type="checkbox" id="rdenoise" checked> Reduce background noise</label>
+      <label><input type="checkbox" id="rsubs" checked> Subtitles for speech</label>
     </div>
     <div class="row">
       <div><label>Length</label><select id="rlen"><option value="60">1 min</option><option value="180" selected>3 min</option><option value="300">5 min</option><option value="600">10 min</option></select></div>
@@ -949,7 +961,7 @@ const rget = k => { try { return localStorage.getItem(k) || ''; } catch(e){ retu
 const rset = (k, v) => { try { localStorage.setItem(k, v); } catch(e){} };
 function showReel(on){
   $('reel').classList.toggle('hidden', !on);
-  if (on){ if (!$('rfolder').value) $('rfolder').value = rget('reel.folder');
+  if (on){ if (!$('rfolder').value){ $('rfolder').value = rget('reel.folder'); folderChosen(); }
            const j = rget('reel.job'); if (j && !reelJob) pollReel(j); }
 }
 $('reelbtn').onclick = () => { showReel(true); if (mobile()) closeSide(); };
@@ -967,7 +979,7 @@ async function browse(path){
   b.innerHTML = h;
   b.querySelectorAll('[data-p]').forEach(e => e.onclick = () => browse(e.dataset.p));
   const u = b.querySelector('[data-use]');
-  if (u) u.onclick = () => { $('rfolder').value = r.path; rset('reel.folder', r.path); b.classList.add('hidden'); };
+  if (u) u.onclick = () => { $('rfolder').value = r.path; $('rtitle').value = ''; folderChosen(); b.classList.add('hidden'); };
 }
 $('rbrowsebtn').onclick = () => {
   if (!$('rbrowse').classList.contains('hidden')) return $('rbrowse').classList.add('hidden');
@@ -1024,28 +1036,48 @@ async function uploadTrip(files){
   st.textContent = upCancel ? `Cancelled – ${ok} uploaded. Pick the same files again to continue (already uploaded ones are skipped).`
     : `Done: ${ok} uploaded` + (skipped ? `, ${skipped} were already on the PC` : '') +
       (failed.length ? `. Failed: ${failed.join(', ')} – pick them again to retry.` : '. Now tap "Make the video".');
-  if (chk.folder){ $('rfolder').value = chk.folder; rset('reel.folder', chk.folder); }
+  if (chk.folder){ $('rfolder').value = chk.folder; if (!$('rtitle').value) $('rtitle').value = trip; folderChosen(); }
 }
 $('rupbtn').onclick = () => {
   if (upXhr){ upCancel = true; upXhr.abort(); return; }
   $('rupfiles').value = ''; $('rupfiles').click();
 };
 $('rupfbtn').onclick = () => { $('rupfiles2').value = ''; $('rupfiles2').click(); };
-const MEDIA_RE = /\.(jpe?g|png|heic|heif|webp|mp4|mov|m4v|mts|m2ts|avi|mkv|3gp)$/i;
+const MEDIA_RE = /\.(jpe?g|png|heic|heif|webp|mp4|mov|m4v|mts|m2ts|avi|mkv|3gp|mp3|m4a|aac|wav|flac|ogg|opus)$/i;
 function pickedFiles(input){
   const all = [...input.files], fs = all.filter(f => MEDIA_RE.test(f.name));
-  if (all.length && !fs.length) return alert('None of those are photos or videos.');
-  if (all.length > fs.length) alert(`${all.length - fs.length} file(s) skipped – not photos or videos.`);
+  if (all.length && !fs.length) return alert('None of those are photos, videos or music.');
+  if (all.length > fs.length) alert(`${all.length - fs.length} file(s) skipped – not photos, videos or music.`);
   if (fs.length) uploadTrip(fs);
 }
 $('rupfiles').onchange = () => pickedFiles($('rupfiles'));
 $('rupfiles2').onchange = () => pickedFiles($('rupfiles2'));
 if (!$('rtrip').value) $('rtrip').value = rget('reel.trip');
+function rstyle(){
+  return {title: $('rtitle').value.trim(), music: $('rmusic').value, colour: $('rcolour').checked,
+          denoise: $('rdenoise').checked, subs: $('rsubs').checked};
+}
+async function refreshMusic(keep){
+  const folder = $('rfolder').value.trim(); const sel = $('rmusic'); const cur = keep ?? sel.value;
+  sel.innerHTML = '<option value="">No music – original sound only</option>';
+  if (!folder) return;
+  try {
+    const r = await (await fetch('/api/reel/browse?path=' + encodeURIComponent(folder))).json();
+    (r.audio || []).forEach(a => sel.insertAdjacentHTML('beforeend', `<option>${esc(a)}</option>`));
+    if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+  } catch(e){}
+}
+function folderChosen(){
+  const f = $('rfolder').value.trim(); rset('reel.folder', f);
+  if (!$('rtitle').value && f) $('rtitle').value = f.split(/[\\\/]/).filter(Boolean).pop() || '';
+  refreshMusic();
+}
+$('rfolder').addEventListener('change', folderChosen);
 $('rstart').onclick = async () => {
   const folder = $('rfolder').value.trim().replace(/^"|"$/g, '');
   if (!folder) return alert('Pick a trip folder first.');
   rset('reel.folder', folder);
-  const body = {folder, length: $('rlen').value, minScore: $('rmin').value, tz: $('rtz').value};
+  const body = {...rstyle(), folder, length: $('rlen').value, minScore: $('rmin').value, tz: $('rtz').value};
   try { const v = $('vision').value; if (v) body.model = v; } catch(e){}
   const r = await (await fetch('/api/reel/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
   if (!r.ok) return alert(r.error);
@@ -1062,7 +1094,7 @@ $('ropen').onclick = async () => {
 };
 $('rremake').onclick = async () => {
   const keep = [...document.querySelectorAll('.rp.on')].map(e => e.dataset.id);
-  const r = await (await fetch(`/api/reel/render/${reelJob}`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({keep})})).json();
+  const r = await (await fetch(`/api/reel/render/${reelJob}`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({keep, ...rstyle()})})).json();
   if (!r.ok) return alert(r.error);
   $('rresult').classList.add('hidden'); pollReel(reelJob);
 };
@@ -1073,7 +1105,7 @@ async function makeHighlight(videos){
     const n = prompt('Which video?\n' + videos.map((x, i) => `${i+1}. ${x.name}`).join('\n'), '1');
     v = videos[(+n || 1) - 1] || videos[0];
   }
-  const body = {video: v.id, length: 60, minScore: 4};
+  const body = {video: v.id, length: 60, minScore: 4, title: '', colour: true, denoise: true, subs: true};
   try { const m = $('vision').value; if (m) body.model = m; } catch(e){}
   const r = await (await fetch('/api/reel/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
   if (!r.ok) return alert(r.error);
@@ -1083,13 +1115,17 @@ function pickTotal(){
   let t = 0; document.querySelectorAll('.rp.on').forEach(e => t += +e.dataset.dur);
   $('rremake').textContent = `Re-make with my picks (${Math.floor(t/60)}:${String(Math.round(t%60)).padStart(2,'0')})`;
 }
+const running0 = j => j.status === 'running' || j.status === 'queued';
 async function pollReel(id){
   reelJob = id; rset('reel.job', id); clearTimeout(reelPoll);
   let j;
   try { const res = await fetch('/api/reel/job/' + id); j = await res.json();
         if (res.status === 404){ rset('reel.job', ''); reelJob = null; return; } }
   catch(e){ reelPoll = setTimeout(() => pollReel(id), 4000); return; }
-  if (j.folder) $('rfolder').value = j.folder;
+  if (j.folder && $('rfolder').value !== j.folder){ $('rfolder').value = j.folder; refreshMusic(j.style?.music || ''); }
+  if (j.style && !running0(j)){ $('rtitle').value = j.style.title || ''; $('rcolour').checked = j.style.colour !== false;
+    $('rdenoise').checked = j.style.denoise !== false; $('rsubs').checked = j.style.subs !== false;
+    if (j.style.music) refreshMusic(j.style.music); }
   const running = j.status === 'running' || j.status === 'queued';
   $('rprog').classList.remove('hidden');
   $('rbar').firstElementChild.style.width = Math.round((j.progress || 0) * 100) + '%';

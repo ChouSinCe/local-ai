@@ -1,6 +1,6 @@
 {
- "version": "2026.12.05-6",
- "notes": "Trip video upload: new \ud83d\udcc1 From phone files button to browse the phone's storage (DCIM, Downloads...), next to \ud83d\uddbc From gallery.",
+ "version": "2026.12.05-7",
+ "notes": "Trip video: title card, subtitles, background music (quieter when people talk), noise reduction, auto brightness/colour, AI-chosen opening and ending shots, varied clip lengths. Music can be uploaded from the phone too.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",
