@@ -1,6 +1,6 @@
 {
- "version": "2026.12.05-4",
- "notes": "New: \"\ud83c\udfac Make highlight\" button under any video you attach in a chat. Makes a short highlight of that video (the liveliest moments, original sound).",
+ "version": "2026.12.05-5",
+ "notes": "New: Trip video can now upload photos & videos straight from your phone (\ud83d\udce4 Pick photos & videos). They are saved on the PC in D:\\Trips from phone\\<trip name>.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",

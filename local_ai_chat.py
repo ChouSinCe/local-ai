@@ -557,6 +557,73 @@ def reel_browse(path):
             "has_video": (p / "_reel" / f"{p.name}_highlights.mp4").exists()}
 
 
+# Photos / videos uploaded from a phone go to <TRIP_STORE>\<trip name>\
+TRIP_STORE = Path(os.environ.get("LOCALAI_TRIP_DIR") or
+                  (r"D:\Trips from phone" if os.name == "nt" and os.path.isdir("D:\\") else HERE / "trips"))
+BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def clean_name(s, fallback):
+    s = BAD_NAME.sub("_", str(s or "")).strip(" .")
+    return s[:120] or fallback
+
+
+def trip_dir(name):
+    return TRIP_STORE / clean_name(name, time.strftime("Trip %Y-%m-%d"))
+
+
+def reel_upcheck(body):
+    """Which of the phone's files still need uploading (same name and size already there = skip)."""
+    folder = trip_dir(body.get("trip"))
+    need = []
+    for f in body.get("files") or []:
+        name = clean_name(Path(str(f.get("name", ""))).name, "file")
+        dest = folder / name
+        if not (dest.is_file() and dest.stat().st_size == int(f.get("size") or -1)):
+            need.append(f.get("name"))
+    return {"ok": True, "folder": str(folder), "need": need}
+
+
+def reel_upload(handler):
+    """Save one uploaded photo / video into the trip folder (body = the raw file)."""
+    length = int(handler.headers.get("Content-Length", 0))
+    name = clean_name(Path(unquote(handler.headers.get("X-Filename", ""))).name, "")
+    folder = trip_dir(unquote(handler.headers.get("X-Trip", "")))
+    if not name or Path(name).suffix.lower() not in MEDIA_EXT:
+        handler.rfile.read(length)
+        return handler.send(200, {"ok": False, "error": f"Not a photo or video: {name or '?'}"})
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / name
+    if dest.exists() and dest.stat().st_size != length:      # same name, different file
+        stem, ext, i = dest.stem, dest.suffix, 2
+        while (folder / f"{stem}_{i}{ext}").exists():
+            i += 1
+        dest = folder / f"{stem}_{i}{ext}"
+    part = folder / f".{dest.name}.part"
+    left = length
+    try:
+        with open(part, "wb") as f:
+            while left > 0:
+                chunk = handler.rfile.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            raise IOError("upload was cut off")
+        os.replace(part, dest)
+    except Exception as e:  # noqa
+        part.unlink(missing_ok=True)
+        return handler.send(200, {"ok": False, "error": str(e)})
+    try:   # keep the phone's file time (used when a photo / video has no date inside)
+        ms = float(handler.headers.get("X-Modified") or 0)
+        if ms > 0:
+            os.utime(dest, (ms / 1000, ms / 1000))
+    except (ValueError, OSError):
+        pass
+    return handler.send(200, {"ok": True, "folder": str(folder), "name": dest.name})
+
+
 def reel_public(job):
     out = {k: job.get(k) for k in ("id", "folder", "status", "error", "progress", "started", "finished")}
     out["log"] = job["log"][-60:]
@@ -691,7 +758,11 @@ def reel_get(handler):
 def reel_post(handler):
     parts = handler.path.split("?")[0].split("/")
     action = parts[3] if len(parts) > 3 else ""
+    if action == "upload":
+        return reel_upload(handler)
     body = handler.read_json()
+    if action == "upcheck":
+        return handler.send(200, reel_upcheck(body))
     if action == "start":
         try:
             import trip_video  # noqa: F401  (numpy / pillow present?)

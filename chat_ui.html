@@ -145,6 +145,10 @@ button{font:inherit;color:inherit;cursor:pointer}
 #rbrowse .rf:hover{background:var(--panel)}
 #rbrowse .rhead{padding:8px 12px;font-size:12.5px;color:var(--mute);display:flex;gap:8px;align-items:center;position:sticky;top:0;background:var(--side);border-bottom:1px solid var(--line)}
 #rbrowse .rhead span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rup{border:1px dashed var(--line);border-radius:10px;padding:2px 12px 12px;margin-top:12px}
+#rupstatus{font-size:13px;color:var(--mute);margin-top:8px}
+#rupbar{height:6px;background:var(--panel);border-radius:6px;overflow:hidden;margin-top:8px}
+#rupbar div{height:100%;background:var(--acc);width:0;transition:width .3s}
 #rbar{height:8px;background:var(--panel);border-radius:6px;overflow:hidden;margin:14px 0 6px}
 #rbar div{height:100%;background:var(--acc);width:0;transition:width .4s}
 #rstatus{font-size:14px}
@@ -274,6 +278,12 @@ button{font:inherit;color:inherit;cursor:pointer}
     <label>Trip folder on the PC</label>
     <div class="row"><input id="rfolder" placeholder="e.g. D:\Photos\Japan 2026"><button class="btn" id="rbrowsebtn">Browse</button></div>
     <div id="rbrowse" class="hidden"></div>
+    <div id="rup">
+      <label>…or upload from this phone – trip name</label>
+      <div class="row"><input id="rtrip" placeholder="e.g. Japan 2026"><button class="btn" id="rupbtn">📤 Pick photos &amp; videos</button></div>
+      <input id="rupfiles" type="file" accept="image/*,video/*" multiple class="hidden">
+      <div id="rupprog" class="hidden"><div id="rupbar"><div></div></div><div id="rupstatus"></div></div>
+    </div>
     <div class="row">
       <div><label>Length</label><select id="rlen"><option value="60">1 min</option><option value="180" selected>3 min</option><option value="300">5 min</option><option value="600">10 min</option></select></div>
       <div><label>How picky</label><select id="rmin"><option value="4">Keep more</option><option value="5" selected>Normal</option><option value="6.5">Only the best</option></select></div>
@@ -961,6 +971,65 @@ $('rbrowsebtn').onclick = () => {
   if (!$('rbrowse').classList.contains('hidden')) return $('rbrowse').classList.add('hidden');
   const v = $('rfolder').value.trim(); browse(v);
 };
+/* upload from the phone into a trip folder on the PC */
+let upXhr = null, upCancel = false;
+function upSend(file, trip, onProgress){
+  return new Promise(resolve => {
+    const x = upXhr = new XMLHttpRequest();
+    x.open('POST', '/api/reel/upload');
+    x.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    x.setRequestHeader('X-Trip', encodeURIComponent(trip));
+    x.setRequestHeader('X-Modified', String(file.lastModified || 0));
+    x.upload.onprogress = e => e.lengthComputable && onProgress(e.loaded);
+    x.onload = () => { try { resolve(JSON.parse(x.responseText)); } catch(e){ resolve({ok:false, error:'Bad answer from the PC'}); } };
+    x.onerror = () => resolve({ok:false, error:'Connection lost'});
+    x.onabort = () => resolve({ok:false, error:'Cancelled'});
+    x.send(file);
+  });
+}
+const mb = n => n >= 1e9 ? (n/1e9).toFixed(2) + ' GB' : Math.round(n/1e6) + ' MB';
+async function uploadTrip(files){
+  const trip = $('rtrip').value.trim() || ('Trip ' + new Date().toISOString().slice(0, 10));
+  $('rtrip').value = trip; rset('reel.trip', trip);
+  const st = $('rupstatus'), bar = $('rupbar').firstElementChild;
+  $('rupprog').classList.remove('hidden'); st.textContent = 'Checking what is already on the PC…'; bar.style.width = '0';
+  const chk = await (await fetch('/api/reel/upcheck', {method:'POST', headers:{'Content-Type':'application/json'},
+                     body: JSON.stringify({trip, files: files.map(f => ({name: f.name, size: f.size}))})})).json();
+  const need = new Set(chk.need || []);
+  const todo = files.filter(f => need.has(f.name));
+  const total = todo.reduce((a, f) => a + f.size, 0) || 1;
+  let done = 0, ok = 0, failed = [];
+  let lock = null; try { lock = await navigator.wakeLock.request('screen'); } catch(e){}
+  upCancel = false; $('rupbtn').textContent = '✕ Cancel upload';
+  for (let i = 0; i < todo.length && !upCancel; i++){
+    const f = todo[i];
+    let r;
+    for (let tries = 0; tries < 3 && !upCancel; tries++){
+      r = await upSend(f, trip, n => {
+        bar.style.width = (100 * (done + n) / total).toFixed(1) + '%';
+        st.textContent = `Uploading ${i+1} of ${todo.length} – ${mb(done + n)} of ${mb(total)}. Keep this page open.`;
+      });
+      if (r.ok) break;
+      await new Promise(z => setTimeout(z, 2000));
+    }
+    if (r && r.ok) ok++; else if (!upCancel) failed.push(f.name);
+    done += f.size;
+  }
+  try { lock && lock.release(); } catch(e){}
+  $('rupbtn').textContent = '📤 Pick photos & videos'; upXhr = null;
+  bar.style.width = '100%';
+  const skipped = files.length - todo.length;
+  st.textContent = upCancel ? `Cancelled – ${ok} uploaded. Pick the same files again to continue (already uploaded ones are skipped).`
+    : `Done: ${ok} uploaded` + (skipped ? `, ${skipped} were already on the PC` : '') +
+      (failed.length ? `. Failed: ${failed.join(', ')} – pick them again to retry.` : '. Now tap "Make the video".');
+  if (chk.folder){ $('rfolder').value = chk.folder; rset('reel.folder', chk.folder); }
+}
+$('rupbtn').onclick = () => {
+  if (upXhr){ upCancel = true; upXhr.abort(); return; }
+  $('rupfiles').value = ''; $('rupfiles').click();
+};
+$('rupfiles').onchange = () => { const fs = [...$('rupfiles').files]; if (fs.length) uploadTrip(fs); };
+if (!$('rtrip').value) $('rtrip').value = rget('reel.trip');
 $('rstart').onclick = async () => {
   const folder = $('rfolder').value.trim().replace(/^"|"$/g, '');
   if (!folder) return alert('Pick a trip folder first.');

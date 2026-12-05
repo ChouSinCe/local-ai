@@ -5,7 +5,8 @@ A Claude-style chat app for your own LM Studio models, running entirely on your 
 - Chat with local models (Qwen3, gpt-oss, Qwen2.5-VL...)
 - Paste screenshots, attach images, videos, audio, PDF, Word and text files
 - Video understanding: frames + speech transcript, screenshots shown inside answers
-- Trip video: pick a trip folder, the AI picks the best photos and video moments and makes one highlight video
+- Trip video: pick a trip folder (or upload photos/videos from your phone), the AI picks the best photos and video moments and makes one highlight video
+  - Phone uploads are saved in `D:\Trips from phone\<trip name>` (or `trips\` next to the app if there is no D: drive; set `LOCALAI_TRIP_DIR` to change)
 - Export answers to Word; PowerPoint via the `make_presentation` MCP tool
 - Answers keep generating on the PC even if your phone locks
 - Self-updating from this repository (Settings → Check for updates)
