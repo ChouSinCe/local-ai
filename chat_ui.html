@@ -414,7 +414,7 @@ function renderUser(m){
 function renderAI(m){
   const d = document.createElement('div'); d.className = 'msg ai';
   d.innerHTML = `<div class="frames"></div><div class="status hidden"><div class="spark"></div><span></span></div><details class="think hidden"><summary>Thinking</summary><div></div></details><div class="body"></div>
-    <div class="tools"><button data-a="copy">Copy</button><button data-a="word">Word</button><button data-a="retry">Retry</button><span class="meta"></span></div>`;
+    <div class="tools"><button data-a="copy">Copy</button><button data-a="word">Word</button><button data-a="retry">Retry</button><button data-a="reel" class="hidden">🎬 Make highlight</button><span class="meta"></span></div>`;
   fillAI(d, m); return d;
 }
 function fillAI(d, m){
@@ -428,6 +428,7 @@ function fillAI(d, m){
   body.innerHTML = m.error ? `<div class="err">${esc(m.error)}</div>` : md(ans).replace(/\[\[\s*frame\s*:?\s*(\d+)\s*\]\]/gi, (_, n) => frameImg(+n));
   if (!m.error && !busyMsg(m)) autoFrames(body, m);
   d.querySelector('.meta').textContent = m.meta || '';
+  d.querySelector('[data-a="reel"]').classList.toggle('hidden', !(m.videos||[]).length || busyMsg(m));
 }
 function setStatus(d, text){
   const s = d.querySelector('.status');
@@ -592,6 +593,7 @@ async function prepareAttachments(userMsg, aiMsg, aiEl){
       const c = chat(); c.frames = c.frames || []; const first = c.frames.length + 1;
       for (let k = 0; k < j.thumbs.length; k++) c.frames.push({src: await shrink(j.thumbs[k]), t: (j.times||[])[k] || '', name: p.name});
       delete aiMsg.thumbs; aiMsg.frameRange = [first, j.thumbs.length]; fillAI(aiEl, aiMsg);
+      if (j.saved) aiMsg.videos = (aiMsg.videos || []).concat([{id, name: p.name}]);
       const frameList = j.thumbs.length ? `FRAMES AVAILABLE TO SHOW (number = time):\n` + j.thumbs.map((_, k) => `Frame ${first+k} = ${(j.times||[])[k] || ''}`).join('\n') + '\n\n' : '';
       parts.push(`<${j.kind} name="${p.name}" length="${j.duration}">\n` +
         (j.kind === 'video' ? 'NOTE: This app automatically displays the matching video frame next to any timestamp you mention (or write [[frame:N]]). Mention timestamps; never suggest ffmpeg or extracting frames.\n\n' : '') +
@@ -907,6 +909,7 @@ $('thread').addEventListener('click', e => {
   if (a === 'copy'){ navigator.clipboard.writeText(splitThink(c.messages[idx].text || '').ans); e.target.textContent = 'Copied'; setTimeout(()=>e.target.textContent='Copy', 1400); }
   if (a === 'retry' && !busy) send(idx);
   if (a === 'word') exportWord(el, e.target);
+  if (a === 'reel') makeHighlight(c.messages[idx].videos || []);
 });
 $('lightbox').onclick = () => $('lightbox').classList.add('hidden');
 // drag & drop anywhere
@@ -983,6 +986,19 @@ $('rremake').onclick = async () => {
   if (!r.ok) return alert(r.error);
   $('rresult').classList.add('hidden'); pollReel(reelJob);
 };
+async function makeHighlight(videos){
+  if (!videos.length) return;
+  let v = videos[0];
+  if (videos.length > 1){
+    const n = prompt('Which video?\n' + videos.map((x, i) => `${i+1}. ${x.name}`).join('\n'), '1');
+    v = videos[(+n || 1) - 1] || videos[0];
+  }
+  const body = {video: v.id, length: 60, minScore: 4};
+  try { const m = $('vision').value; if (m) body.model = m; } catch(e){}
+  const r = await (await fetch('/api/reel/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
+  if (!r.ok) return alert(r.error);
+  showReel(true); $('rresult').classList.add('hidden'); pollReel(r.id);
+}
 function pickTotal(){
   let t = 0; document.querySelectorAll('.rp.on').forEach(e => t += +e.dataset.dur);
   $('rremake').textContent = `Re-make with my picks (${Math.floor(t/60)}:${String(Math.round(t%60)).padStart(2,'0')})`;

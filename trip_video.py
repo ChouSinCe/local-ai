@@ -374,7 +374,8 @@ def analyze_video(path: Path, key: str, opt, scorer: Scorer, thumbs: Path):
         wl = [float(lz.mean()) if len(lz) else 0.0]
     else:
         sig = lz + 0.7 * np.clip(zscore(motion), -2, 2) - np.where(bright < 25, 2.0, 0.0)
-        starts = pick_windows(sig, clip, dur, int(min(6, max(1, round(dur / 20)))))
+        per = opt.get("windows_per_min", 3)
+        starts = pick_windows(sig, clip, dur, int(min(opt.get("max_windows", 6), max(1, round(dur / 60 * per)))))
         windows = [(s, clip) for s in starts]
         wl = [float(lz[int(s * 2): int((s + clip) * 2)].mean()) if len(lz) else 0.0 for s in starts]
     for (st, d), lzw in zip(windows, wl):
@@ -574,6 +575,9 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
     if not photo_files and not video_files:
         raise ValueError("No photos or videos in this folder.")
 
+    few = len(video_files) <= 3          # one or a few videos: take many moments from each
+    opt["windows_per_min"], opt["max_windows"], opt["per_video"] = (6, 40, 99) if few else (3, 6, 2)
+
     cache_path = work / "cache.json"
     cache = load_json(cache_path, {})
     if cache.get("version") != CACHE_VERSION:
@@ -634,7 +638,7 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
         check()
         k = file_key(p)
         c = cache["videos"].get(k)
-        if not (c and c.get("mode") == mode and c.get("clip_s") == opt["clip"]):
+        if not (c and c.get("mode") == mode and c.get("clip_s") == opt["clip"] and c.get("win") == opt["max_windows"]):
             log(f"Video {i}/{len(video_files)}: {p.name}")
             try:
                 meta = analyze_video(p, k, opt, scorer, thumbs)
@@ -643,7 +647,7 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
             except Exception as e:  # noqa
                 log(f"  skip {p.name}: {str(e)[:200]}")
                 meta = None
-            c = {"mode": mode, "clip_s": opt["clip"], "meta": meta}
+            c = {"mode": mode, "clip_s": opt["clip"], "win": opt["max_windows"], "meta": meta}
             cache["videos"][k] = c
             save_json(cache_path, cache)
         done_ai += 3
@@ -653,7 +657,7 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
     save_json(cache_path, cache)
 
     # 4. pick
-    chosen, spares = select_items(build_candidates(uniq, videos, opt), opt["length"])
+    chosen, spares = select_items(build_candidates(uniq, videos, opt), opt["length"], opt["per_video"])
     for it in chosen:
         it["keep"] = True
     for it in spares[:40]:

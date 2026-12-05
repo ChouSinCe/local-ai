@@ -290,10 +290,28 @@ def media_job(job, path, opts):
         finally:
             rv.LOG = print
             try:
-                Path(path).unlink()
+                if job.get("kind") == "video" and job["status"] == "done":
+                    keep_video(job, path)      # kept for "Make highlight"
+                else:
+                    Path(path).unlink()
                 Path(path).parent.rmdir()
             except OSError:
                 pass
+
+
+VIDEO_STORE = HERE / "videos"
+
+
+def keep_video(job, path):
+    """Move an attached video to Local AI\\videos\\<id>\\ so it can be made into a highlight.
+    Keeps the 10 newest; older ones (and their highlights) are deleted."""
+    dest = VIDEO_STORE / job["id"]
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(path), str(dest / Path(path).name))
+    job["saved"] = True
+    old = sorted((d for d in VIDEO_STORE.iterdir() if d.is_dir()), key=lambda d: d.stat().st_mtime, reverse=True)
+    for d in old[10:]:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------- documents ----------------
@@ -661,8 +679,12 @@ def reel_get(handler):
     if action == "video":
         if not job.get("out") or not os.path.exists(job["out"]):
             return handler.send(404, {"error": "no video yet"})
-        return send_file_range(handler, job["out"], "video/mp4",
-                               Path(job["out"]).name if q.get("dl") else None)
+        name = Path(job["out"]).name
+        if Path(job["folder"]).parent == VIDEO_STORE:      # a chat video: name it after the original
+            src = [f for f in Path(job["folder"]).iterdir() if f.is_file()]
+            if src:
+                name = f"{src[0].stem}_highlight.mp4"
+        return send_file_range(handler, job["out"], "video/mp4", name if q.get("dl") else None)
     return handler.send(404, {"error": "not found"})
 
 
@@ -676,6 +698,12 @@ def reel_post(handler):
         except ImportError as e:
             return handler.send(200, {"ok": False, "error": f"Missing package ({e}). Run setup_local_ai.bat once."})
         folder = (body.get("folder") or "").strip().strip('"')
+        if body.get("video"):
+            if not re.fullmatch(r"[0-9a-f]{10}", body["video"]):
+                return handler.send(200, {"ok": False, "error": "Bad video id"})
+            folder = str(VIDEO_STORE / body["video"])
+            if not Path(folder).is_dir():
+                return handler.send(200, {"ok": False, "error": "This video is no longer kept on the PC - attach it again."})
         if not folder or not Path(folder).is_dir():
             return handler.send(200, {"ok": False, "error": f"Folder not found: {folder}"})
         if any(j["status"] == "running" for j in REEL_JOBS.values()):
