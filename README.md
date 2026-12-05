@@ -5,6 +5,7 @@ A Claude-style chat app for your own LM Studio models, running entirely on your 
 - Chat with local models (Qwen3, gpt-oss, Qwen2.5-VL...)
 - Paste screenshots, attach images, videos, audio, PDF, Word and text files
 - Video understanding: frames + speech transcript, screenshots shown inside answers
+- Trip video: pick a trip folder, the AI picks the best photos and video moments and makes one highlight video
 - Export answers to Word; PowerPoint via the `make_presentation` MCP tool
 - Answers keep generating on the PC even if your phone locks
 - Self-updating from this repository (Settings → Check for updates)
@@ -14,6 +15,7 @@ A Claude-style chat app for your own LM Studio models, running entirely on your 
 | --- | --- |
 | `local_ai_chat.py` | The server (engine) – serves the page, talks to LM Studio, handles uploads and updates |
 | `chat_ui.html` | The chat page |
+| `trip_video.py` | Trip highlight video (sidebar → 🎬 Trip video); also runs alone: `python trip_video.py "D:\\Photos\\Trip"` |
 | `read_video.py` | Video/audio processing (ffmpeg + Whisper + vision model) |
 | `python_runner_mcp.py`, `slide_designer.py` | MCP tools for LM Studio: run Python, make designed PowerPoints |
 | `setup_local_ai.bat` | One-time: install packages, run in background, start with Windows |

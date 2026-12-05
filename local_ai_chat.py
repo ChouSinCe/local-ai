@@ -467,6 +467,213 @@ def stt_transcribe(wav_bytes, language="en", prompt=""):
         return " ".join(s.text.strip() for s in segs).strip()
 
 
+# ---------------- trip video (highlight reel) ----------------
+
+REEL_JOBS = {}
+REEL_LOCK = threading.Lock()
+MEDIA_EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp",
+             ".mp4", ".mov", ".m4v", ".mts", ".m2ts", ".avi", ".mkv", ".3gp"}
+
+
+def reel_browse(path):
+    """Folders to pick from: the drives (Windows) when path is empty, else sub-folders."""
+    if not path:
+        if os.name == "nt":
+            import string
+            drives = [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+            return {"path": "", "parent": None, "folders": drives, "media": 0}
+        path = "/"
+    p = Path(path)
+    if not p.is_dir():
+        raise ValueError(f"Not a folder: {path}")
+    folders, media = [], 0
+    try:
+        for e in sorted(os.scandir(p), key=lambda e: e.name.lower()):
+            try:
+                if e.is_dir() and not e.name.startswith((".", "$")) and e.name != "_reel":
+                    folders.append(e.name)
+                elif e.is_file() and Path(e.name).suffix.lower() in MEDIA_EXT:
+                    media += 1
+            except OSError:
+                pass
+    except PermissionError:
+        raise ValueError(f"No permission to open {path}")
+    parent = str(p.parent) if p.parent != p else ("" if os.name == "nt" else None)
+    return {"path": str(p), "parent": parent, "folders": folders, "media": media,
+            "has_video": (p / "_reel" / f"{p.name}_highlights.mp4").exists()}
+
+
+def reel_public(job):
+    out = {k: job.get(k) for k in ("id", "folder", "status", "error", "progress", "started", "finished")}
+    out["log"] = job["log"][-60:]
+    out["video"] = bool(job.get("out"))
+    plan = job.get("plan") or {}
+    out["items"] = [{k: it.get(k) for k in ("id", "type", "time", "score", "desc", "dur", "keep")}
+                    | {"name": Path(it["src"]).name} for it in plan.get("items", [])]
+    return out
+
+
+def reel_run(job, opts, render_only=False):
+    import trip_video as tv
+    with REEL_LOCK:
+        job["status"], job["error"] = "running", None
+        job["log"].append("Started" if not render_only else "Re-making the video with your picks")
+
+        def lg(m):
+            job["log"].append(str(m))
+            log("reel: " + str(m))
+        try:
+            if render_only:
+                job["out"] = str(tv.render(job["plan"], job["folder"], lg, lambda: job["stop"],
+                                           lambda f: job.__setitem__("progress", round(f, 3))))
+                tv.save_json(tv.work_dir(job["folder"]) / "plan.json", job["plan"])
+            else:
+                plan, out = tv.make(job["folder"], opts, lg, lambda: job["stop"],
+                                    lambda f: job.__setitem__("progress", round(f, 3)), api=API)
+                job["plan"], job["out"] = plan, str(out) if out else None
+            job["status"] = "done"
+        except tv.Stopped:
+            job["status"] = "stopped"
+            job["log"].append("Stopped. Run again to continue - finished AI work is kept.")
+        except ValueError as e:
+            job["status"], job["error"] = "error", str(e)
+        except Exception as e:  # noqa
+            job["status"], job["error"] = "error", f"{e}"
+            log(traceback.format_exc())
+        finally:
+            job["stop"] = False
+            job["finished"] = time.time()
+
+
+def reel_open(folder):
+    """A job object for a folder that already has results (e.g. after Local AI restarted)."""
+    import trip_video as tv
+    plan = tv.load_json(tv.work_dir(folder) / "plan.json", None)
+    if not plan:
+        return None
+    jid = uuid.uuid4().hex[:10]
+    out = tv.out_path(folder)
+    job = {"id": jid, "folder": str(Path(folder).resolve()), "status": "done", "error": None,
+           "progress": 1.0, "log": ["Loaded earlier results"], "stop": False, "plan": plan,
+           "out": str(out) if out.exists() else None, "started": time.time(), "finished": time.time()}
+    REEL_JOBS[jid] = job
+    return job
+
+
+def send_file_range(handler, path, ctype, download_name=None):
+    """Serve a big file with HTTP Range support (needed for video seeking on phones)."""
+    size = os.path.getsize(path)
+    start, end = 0, size - 1
+    rng = handler.headers.get("Range")
+    m = re.match(r"bytes=(\d*)-(\d*)", rng or "")
+    if m and (m.group(1) or m.group(2)):
+        if m.group(1):
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else size - 1
+        else:
+            start = max(0, size - int(m.group(2)))
+        end = min(end, size - 1)
+        handler.send_response(206)
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+    else:
+        handler.send_response(200)
+    handler.send_header("Content-Type", ctype)
+    handler.send_header("Accept-Ranges", "bytes")
+    handler.send_header("Content-Length", str(end - start + 1))
+    if download_name:
+        handler.send_header("Content-Disposition", f'attachment; filename="{download_name}"')
+    handler.end_headers()
+    with open(path, "rb") as f:
+        f.seek(start)
+        left = end - start + 1
+        try:
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                handler.wfile.write(chunk)
+                left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+
+
+def reel_get(handler):
+    from urllib.parse import urlparse, parse_qs
+    u = urlparse(handler.path)
+    q = {k: v[0] for k, v in parse_qs(u.query).items()}
+    parts = u.path.split("/")      # ['', 'api', 'reel', action, id, extra]
+    action = parts[3] if len(parts) > 3 else ""
+    if action == "browse":
+        try:
+            return handler.send(200, {"ok": True, **reel_browse(q.get("path", ""))})
+        except Exception as e:  # noqa
+            return handler.send(200, {"ok": False, "error": str(e)})
+    if action == "open":
+        job = reel_open(q.get("folder", ""))
+        return handler.send(200, {"ok": bool(job), **(reel_public(job) if job else {"error": "No results yet"})})
+    job = REEL_JOBS.get(parts[4] if len(parts) > 4 else "")
+    if not job:
+        return handler.send(404, {"error": "This job is no longer on the PC (Local AI was restarted)."})
+    if action == "job":
+        return handler.send(200, reel_public(job))
+    if action == "thumb":
+        tid = parts[5].removesuffix(".jpg") if len(parts) > 5 else ""
+        f = Path(job["folder"]) / "_reel" / "thumbs" / f"{tid}.jpg"
+        if not re.fullmatch(r"[0-9a-f]{12}(_\d+)?", tid) or not f.exists():
+            return handler.send(404, {"error": "no thumbnail"})
+        return handler.send(200, f.read_bytes(), "image/jpeg")
+    if action == "video":
+        if not job.get("out") or not os.path.exists(job["out"]):
+            return handler.send(404, {"error": "no video yet"})
+        return send_file_range(handler, job["out"], "video/mp4",
+                               Path(job["out"]).name if q.get("dl") else None)
+    return handler.send(404, {"error": "not found"})
+
+
+def reel_post(handler):
+    parts = handler.path.split("?")[0].split("/")
+    action = parts[3] if len(parts) > 3 else ""
+    body = handler.read_json()
+    if action == "start":
+        try:
+            import trip_video  # noqa: F401  (numpy / pillow present?)
+        except ImportError as e:
+            return handler.send(200, {"ok": False, "error": f"Missing package ({e}). Run setup_local_ai.bat once."})
+        folder = (body.get("folder") or "").strip().strip('"')
+        if not folder or not Path(folder).is_dir():
+            return handler.send(200, {"ok": False, "error": f"Folder not found: {folder}"})
+        if any(j["status"] == "running" for j in REEL_JOBS.values()):
+            return handler.send(200, {"ok": False, "error": "A trip video is already being made. Stop it first."})
+        jid = uuid.uuid4().hex[:10]
+        job = {"id": jid, "folder": str(Path(folder).resolve()), "status": "queued", "error": None,
+               "progress": 0.0, "log": [], "stop": False, "plan": None, "out": None,
+               "started": time.time(), "finished": None}
+        REEL_JOBS[jid] = job
+        opts = {"length": float(body.get("length") or 180), "min_score": float(body.get("minScore") or 5),
+                "model": body.get("model") or None, "no_ai": bool(body.get("noAi")),
+                "tz": float(body["tz"]) if body.get("tz") not in (None, "") else None}
+        threading.Thread(target=reel_run, args=(job, opts), daemon=True).start()
+        return handler.send(200, {"ok": True, "id": jid})
+    job = REEL_JOBS.get(parts[4] if len(parts) > 4 else "")
+    if not job:
+        return handler.send(404, {"ok": False, "error": "This job is no longer on the PC."})
+    if action == "stop":
+        job["stop"] = True
+        return handler.send(200, {"ok": True})
+    if action == "render":
+        if job["status"] == "running":
+            return handler.send(200, {"ok": False, "error": "Still working - wait or stop it first."})
+        keep = set(body.get("keep") or [])
+        for it in job["plan"]["items"]:
+            it["keep"] = it["id"] in keep
+        if not keep:
+            return handler.send(200, {"ok": False, "error": "Tick at least one item."})
+        job["progress"] = 0.8
+        threading.Thread(target=reel_run, args=(job, {}, True), daemon=True).start()
+        return handler.send(200, {"ok": True})
+    return handler.send(404, {"ok": False, "error": "not found"})
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -517,6 +724,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/lms/job/"):
             job = LMS_JOBS.get(self.path.rsplit("/", 1)[-1])
             return self.send(200 if job else 404, job or {"error": "unknown job"})
+        if self.path.startswith("/api/reel/"):
+            return reel_get(self)
         if self.path.startswith("/api/job/"):
             job = JOBS.get(self.path.rsplit("/", 1)[-1])
             return self.send(200 if job else 404, job or {"error": "unknown job"})
@@ -524,6 +733,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ----- POST -----
     def do_POST(self):
+        if self.path.startswith("/api/reel/"):
+            return reel_post(self)
         if self.path.startswith("/api/transcribe"):
             from urllib.parse import urlparse, parse_qs
             q = parse_qs(urlparse(self.path).query)

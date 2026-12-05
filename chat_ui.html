@@ -126,6 +126,36 @@ button{font:inherit;color:inherit;cursor:pointer}
 #updApply{background:var(--acc);border-color:var(--acc);color:#fff}
 #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.85);display:grid;place-items:center;z-index:9;cursor:zoom-out}
 #lightbox img{max-width:92vw;max-height:92vh;border-radius:8px}
+/* trip video */
+#reelbtn{margin:0 12px 10px;display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:transparent;text-align:left}
+#reelbtn:hover{background:var(--panel)}
+#reel{position:absolute;inset:52px 0 0 0;overflow:auto;background:var(--bg);z-index:4;padding:8px 16px 40px}
+#reel .wrap{max-width:760px;margin:0 auto}
+#reel h2{font:600 20px var(--serif);margin:6px 0 2px}
+#reel .sub{color:var(--mute);font-size:13.5px;margin-bottom:12px}
+#reel label{display:block;font-size:12px;color:var(--mute);margin:12px 0 4px}
+#reel input,#reel select{width:100%;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:9px 10px;font:14px var(--sans)}
+#reel .row{display:flex;gap:8px;align-items:center}
+#reel .row>*{flex:1}
+#reel .btn{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:9px 14px}
+#reel .btn.go{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}
+#reel .btn:disabled{opacity:.5}
+#rbrowse{border:1px solid var(--line);border-radius:10px;margin-top:8px;max-height:300px;overflow:auto;background:var(--side)}
+#rbrowse .rf{padding:9px 12px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14px}
+#rbrowse .rf:hover{background:var(--panel)}
+#rbrowse .rhead{padding:8px 12px;font-size:12.5px;color:var(--mute);display:flex;gap:8px;align-items:center;position:sticky;top:0;background:var(--side);border-bottom:1px solid var(--line)}
+#rbrowse .rhead span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#rbar{height:8px;background:var(--panel);border-radius:6px;overflow:hidden;margin:14px 0 6px}
+#rbar div{height:100%;background:var(--acc);width:0;transition:width .4s}
+#rstatus{font-size:14px}
+#rlog{font:12px/1.5 var(--mono);color:var(--mute);background:var(--code);border-radius:9px;padding:8px 10px;max-height:170px;overflow:auto;white-space:pre-wrap;margin-top:8px}
+#rvideo{width:100%;border-radius:12px;background:#000;margin-top:14px}
+#rpicks{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:10px}
+.rp{background:var(--panel);border-radius:10px;overflow:hidden;font-size:12px;cursor:pointer;border:2px solid transparent;opacity:.45}
+.rp.on{border-color:var(--acc);opacity:1}
+.rp img{width:100%;aspect-ratio:16/10;object-fit:cover;display:block}
+.rp div{padding:5px 7px;color:var(--mute);line-height:1.35}
+.rp b{color:var(--text)}
 .hidden{display:none!important}
 /* phones */
 #scrim{display:none}
@@ -154,6 +184,7 @@ button{font:inherit;color:inherit;cursor:pointer}
 <aside id="side">
   <div class="brand"><div class="dot"></div>Local AI</div>
   <button id="newchat"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
+  <button id="reelbtn">🎬 Trip video</button>
   <div class="label">Recents</div>
   <div id="chats"></div>
   <div class="sidefoot"><span id="lmstatus">Checking LM Studio…</span><br>Runs offline on this PC</div>
@@ -235,6 +266,34 @@ button{font:inherit;color:inherit;cursor:pointer}
         <button data-p="Explain this SAP error and how to fix it:">Explain an SAP error</button>
       </div>
     </div>
+
+  <div id="reel" class="hidden"><div class="wrap">
+    <div class="row" style="align-items:flex-start"><div><h2>Trip video</h2>
+      <div class="sub">Pick a trip folder. The AI keeps the best photos and the fun moments of the videos and makes one highlight video. Your originals are not changed.</div></div>
+      <button class="btn" id="rclose">✕</button></div>
+    <label>Trip folder on the PC</label>
+    <div class="row"><input id="rfolder" placeholder="e.g. D:\Photos\Japan 2026"><button class="btn" id="rbrowsebtn">Browse</button></div>
+    <div id="rbrowse" class="hidden"></div>
+    <div class="row">
+      <div><label>Length</label><select id="rlen"><option value="60">1 min</option><option value="180" selected>3 min</option><option value="300">5 min</option><option value="600">10 min</option></select></div>
+      <div><label>How picky</label><select id="rmin"><option value="4">Keep more</option><option value="5" selected>Normal</option><option value="6.5">Only the best</option></select></div>
+    </div>
+    <label>Video times wrong? Trip time zone (hours from UTC, e.g. 9 = Japan) – leave empty normally</label>
+    <input id="rtz" type="number" step="0.5" placeholder="(auto)">
+    <div class="row" style="margin-top:14px"><button class="btn go" id="rstart">Make the video</button><button class="btn hidden" id="rstop">Stop</button><button class="btn" id="ropen">Show last result</button></div>
+    <div id="rprog" class="hidden">
+      <div id="rbar"><div></div></div>
+      <div id="rstatus"></div>
+      <div id="rlog"></div>
+    </div>
+    <div id="rresult" class="hidden">
+      <video id="rvideo" controls playsinline preload="metadata"></video>
+      <div class="row" style="margin-top:8px"><a class="btn" id="rdl" style="text-align:center;text-decoration:none">⬇ Download video</a></div>
+      <label style="margin-top:18px">What's in the video – tap to add or remove, then re-make (takes minutes)</label>
+      <div id="rpicks"></div>
+      <div class="row" style="margin-top:12px"><button class="btn go" id="rremake">Re-make with my picks</button></div>
+    </div>
+  </div></div>
     <div id="thread"></div>
   </div>
 
@@ -869,6 +928,93 @@ $('greet').textContent = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : '
 if (!chat()) newChat(); else { renderAll(); resumePending(); }
 loadVersion();
 loadModels();
+/* ---------- trip video ---------- */
+let reelJob = null, reelPoll = null;
+const rget = k => { try { return localStorage.getItem(k) || ''; } catch(e){ return ''; } };
+const rset = (k, v) => { try { localStorage.setItem(k, v); } catch(e){} };
+function showReel(on){
+  $('reel').classList.toggle('hidden', !on);
+  if (on){ if (!$('rfolder').value) $('rfolder').value = rget('reel.folder');
+           const j = rget('reel.job'); if (j && !reelJob) pollReel(j); }
+}
+$('reelbtn').onclick = () => { showReel(true); if (mobile()) closeSide(); };
+$('rclose').onclick = () => showReel(false);
+async function browse(path){
+  const b = $('rbrowse'); b.classList.remove('hidden'); b.innerHTML = '<div class="rf">Loading…</div>';
+  const r = await (await fetch('/api/reel/browse?path=' + encodeURIComponent(path))).json();
+  if (!r.ok){ b.innerHTML = `<div class="rf">${esc(r.error)}</div>`; return; }
+  let h = `<div class="rhead"><span>${esc(r.path || 'This PC')}${r.media ? ` – ${r.media} photos/videos here` : ''}</span>` +
+          (r.path ? `<button class="btn" data-use="1">Use this folder</button>` : '') + `</div>`;
+  if (r.parent !== null && r.parent !== undefined) h += `<div class="rf" data-p="${esc(r.parent)}">⬆ Up</div>`;
+  const sep = r.path && !/[\\\/]$/.test(r.path) ? (r.path.includes('\\') ? '\\' : '/') : '';
+  for (const f of r.folders) h += `<div class="rf" data-p="${esc(r.path ? r.path + sep + f : f)}">📁 ${esc(f)}</div>`;
+  if (!r.folders.length) h += `<div class="rf" style="cursor:default;color:var(--faint)">No sub-folders</div>`;
+  b.innerHTML = h;
+  b.querySelectorAll('[data-p]').forEach(e => e.onclick = () => browse(e.dataset.p));
+  const u = b.querySelector('[data-use]');
+  if (u) u.onclick = () => { $('rfolder').value = r.path; rset('reel.folder', r.path); b.classList.add('hidden'); };
+}
+$('rbrowsebtn').onclick = () => {
+  if (!$('rbrowse').classList.contains('hidden')) return $('rbrowse').classList.add('hidden');
+  const v = $('rfolder').value.trim(); browse(v);
+};
+$('rstart').onclick = async () => {
+  const folder = $('rfolder').value.trim().replace(/^"|"$/g, '');
+  if (!folder) return alert('Pick a trip folder first.');
+  rset('reel.folder', folder);
+  const body = {folder, length: $('rlen').value, minScore: $('rmin').value, tz: $('rtz').value};
+  try { const v = $('vision').value; if (v) body.model = v; } catch(e){}
+  const r = await (await fetch('/api/reel/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)})).json();
+  if (!r.ok) return alert(r.error);
+  $('rresult').classList.add('hidden'); $('rbrowse').classList.add('hidden');
+  pollReel(r.id);
+};
+$('rstop').onclick = () => reelJob && fetch(`/api/reel/stop/${reelJob}`, {method:'POST', body:'{}'});
+$('ropen').onclick = async () => {
+  const folder = $('rfolder').value.trim();
+  if (!folder) return alert('Pick the trip folder first.');
+  const r = await (await fetch('/api/reel/open?folder=' + encodeURIComponent(folder))).json();
+  if (!r.ok) return alert('No video made for this folder yet.');
+  pollReel(r.id);
+};
+$('rremake').onclick = async () => {
+  const keep = [...document.querySelectorAll('.rp.on')].map(e => e.dataset.id);
+  const r = await (await fetch(`/api/reel/render/${reelJob}`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({keep})})).json();
+  if (!r.ok) return alert(r.error);
+  $('rresult').classList.add('hidden'); pollReel(reelJob);
+};
+function pickTotal(){
+  let t = 0; document.querySelectorAll('.rp.on').forEach(e => t += +e.dataset.dur);
+  $('rremake').textContent = `Re-make with my picks (${Math.floor(t/60)}:${String(Math.round(t%60)).padStart(2,'0')})`;
+}
+async function pollReel(id){
+  reelJob = id; rset('reel.job', id); clearTimeout(reelPoll);
+  let j;
+  try { const res = await fetch('/api/reel/job/' + id); j = await res.json();
+        if (res.status === 404){ rset('reel.job', ''); reelJob = null; return; } }
+  catch(e){ reelPoll = setTimeout(() => pollReel(id), 4000); return; }
+  if (j.folder) $('rfolder').value = j.folder;
+  const running = j.status === 'running' || j.status === 'queued';
+  $('rprog').classList.remove('hidden');
+  $('rbar').firstElementChild.style.width = Math.round((j.progress || 0) * 100) + '%';
+  $('rstatus').innerHTML = running ? `Working… ${Math.round((j.progress||0)*100)}% – you can close this page, it keeps going on the PC`
+    : j.status === 'done' ? (j.video ? '<b style="color:var(--ok)">Done</b>' : 'Finished picking (no video made)')
+    : j.status === 'stopped' ? 'Stopped' : `<b style="color:var(--bad)">Problem:</b> ${esc(j.error || '')}`;
+  const lg = $('rlog'); lg.textContent = (j.log || []).join('\n'); lg.scrollTop = lg.scrollHeight;
+  $('rstart').disabled = running; $('rstop').classList.toggle('hidden', !running); $('rremake').disabled = running;
+  if (running){ reelPoll = setTimeout(() => pollReel(id), document.hidden ? 5000 : 2000); return; }
+  if (j.status === 'done' && j.items && j.items.length){
+    $('rresult').classList.remove('hidden');
+    if (j.video){ const t = Date.now(); $('rvideo').src = `/api/reel/video/${id}?t=${t}`; $('rdl').href = `/api/reel/video/${id}?dl=1&t=${t}`; }
+    $('rvideo').classList.toggle('hidden', !j.video); $('rdl').classList.toggle('hidden', !j.video);
+    const items = [...j.items].sort((a, b) => (b.keep - a.keep) || a.time.localeCompare(b.time));
+    $('rpicks').innerHTML = items.map(it => `<div class="rp${it.keep ? ' on' : ''}" data-id="${esc(it.id)}" data-dur="${it.dur}">
+      <img loading="lazy" src="/api/reel/thumb/${id}/${esc(it.id)}.jpg">
+      <div><b>${it.type === 'photo' ? '📷' : '🎥'} ${esc(it.time.slice(5,16).replace('T',' '))}</b> · ${it.score}<br>${esc(it.desc || '')}</div></div>`).join('');
+    document.querySelectorAll('.rp').forEach(e => e.onclick = () => { e.classList.toggle('on'); pickTotal(); });
+    pickTotal();
+  }
+}
 </script>
 </body>
 </html>

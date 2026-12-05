@@ -15,7 +15,7 @@ if not exist "%PYW%" (
 )
 
 echo Installing / updating the Python packages Local AI uses...
-python -m pip install --quiet --upgrade faster-whisper pypdf python-docx python-pptx openpyxl fastmcp matplotlib pandas
+python -m pip install --quiet --upgrade faster-whisper pypdf python-docx python-pptx openpyxl fastmcp matplotlib pandas numpy pillow pillow-heif
 
 echo Registering Local AI to start at logon...
 schtasks /Create /TN "Local AI" /TR "\"%PYW%\" \"%~dp0local_ai_chat.py\" --background" /SC ONLOGON /RL LIMITED /F >nul

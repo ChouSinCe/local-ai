@@ -1,10 +1,11 @@
 {
- "version": "2026.12.05-1",
- "notes": "New: speech-to-text service for the robot (better listening using the PC). The first use downloads the speech model (~1.6 GB).",
+ "version": "2026.12.05-2",
+ "notes": "New: \ud83c\udfac Trip video (left menu). Pick a trip folder; the AI picks the best photos and fun video moments and makes one highlight video you can watch and download on the phone.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",
   "read_video.py",
+  "trip_video.py",
   "slide_designer.py",
   "python_runner_mcp.py",
   "start_local_ai.bat",

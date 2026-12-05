@@ -1,3 +1,39 @@
 2026-12-04 08:58:16 LM Studio: load qwen/qwen3-14b
 2026-12-04 08:58:19 LM Studio: download qwen/qwen3-vl-8b
 2026-12-05 10:41:51 Loading speech model large-v3-turbo (first time downloads it)...
+2026-12-05 13:42:50 Local AI 2026.12.05-1 running at http://localhost:8765
+2026-12-05 13:42:53 reel: AI model: qwen2.5-vl-7b-instruct
+2026-12-05 13:42:53 reel: Note: .HEIC photos are skipped (run: pip install pillow-heif)
+2026-12-05 13:42:53 reel: Found 7 photos and 2 videos
+2026-12-05 13:42:53 reel: Checking 7 photos (sharpness, brightness, duplicates)
+2026-12-05 13:42:53 reel: Dropped 1 screenshots and 1 near-duplicates; 5 photos to rate
+2026-12-05 13:42:53 reel: Model 'qwen2.5-vl-7b-instruct' not usable, switching to loaded model 'qwen/qwen3-vl-8b'
+2026-12-05 13:42:53 reel: Rated 5/5 photos, about 0 min left
+2026-12-05 13:42:53 reel: Video 1/2: VID_100.mp4
+2026-12-05 13:42:57 reel: Video 2/2: VID_200.mp4
+2026-12-05 13:42:57 reel: Picked 5 photos + 3 video clips over 2 day(s), about 0:27
+2026-12-05 13:42:57 reel: Making the video: 8 pieces, about 0:27
+2026-12-05 13:43:09 reel:   8/8 pieces done
+2026-12-05 13:43:09 reel: Evening out the sound levels
+2026-12-05 13:43:11 reel: Done: /tmp/trip/_reel/trip_highlights.mp4
+2026-12-05 13:43:21 reel: Making the video: 3 pieces, about 0:07
+2026-12-05 13:43:21 reel:   3/3 pieces done
+2026-12-05 13:43:21 reel: Evening out the sound levels
+2026-12-05 13:43:21 reel: Done: /tmp/trip/_reel/trip_highlights.mp4
+2026-12-05 13:43:33 reel: AI model: qwen/qwen3-vl-8b
+2026-12-05 13:43:33 reel: Note: .HEIC photos are skipped (run: pip install pillow-heif)
+2026-12-05 13:43:33 reel: Found 7 photos and 2 videos
+2026-12-05 13:43:33 reel: Checking 7 photos (sharpness, brightness, duplicates)
+2026-12-05 13:43:33 reel: Dropped 1 screenshots and 1 near-duplicates; 5 photos to rate
+2026-12-05 13:43:33 reel: Rated 5/5 photos, about 0 min left
+2026-12-05 13:43:33 reel: Video 1/2: VID_100.mp4
+2026-12-05 13:43:46 reel: AI model: qwen/qwen3-vl-8b
+2026-12-05 13:43:46 reel: Note: .HEIC photos are skipped (run: pip install pillow-heif)
+2026-12-05 13:43:46 reel: Found 7 photos and 2 videos
+2026-12-05 13:43:46 reel: Dropped 1 screenshots and 1 near-duplicates; 5 photos to rate
+2026-12-05 13:43:46 reel: Video 2/2: VID_200.mp4
+2026-12-05 13:43:47 reel: Picked 5 photos + 3 video clips over 2 day(s), about 0:27
+2026-12-05 13:43:47 reel: Making the video: 8 pieces, about 0:27
+2026-12-05 13:44:00 reel:   8/8 pieces done
+2026-12-05 13:44:00 reel: Evening out the sound levels
+2026-12-05 13:44:02 reel: Done: /tmp/trip/_reel/trip_highlights.mp4
