@@ -280,8 +280,10 @@ button{font:inherit;color:inherit;cursor:pointer}
     <div id="rbrowse" class="hidden"></div>
     <div id="rup">
       <label>…or upload from this phone – trip name</label>
-      <div class="row"><input id="rtrip" placeholder="e.g. Japan 2026"><button class="btn" id="rupbtn">📤 Pick photos &amp; videos</button></div>
+      <input id="rtrip" placeholder="e.g. Japan 2026">
+      <div class="row" style="margin-top:8px"><button class="btn" id="rupbtn">🖼 From gallery</button><button class="btn" id="rupfbtn">📁 From phone files</button></div>
       <input id="rupfiles" type="file" accept="image/*,video/*" multiple class="hidden">
+      <input id="rupfiles2" type="file" multiple class="hidden">
       <div id="rupprog" class="hidden"><div id="rupbar"><div></div></div><div id="rupstatus"></div></div>
     </div>
     <div class="row">
@@ -1000,7 +1002,7 @@ async function uploadTrip(files){
   const total = todo.reduce((a, f) => a + f.size, 0) || 1;
   let done = 0, ok = 0, failed = [];
   let lock = null; try { lock = await navigator.wakeLock.request('screen'); } catch(e){}
-  upCancel = false; $('rupbtn').textContent = '✕ Cancel upload';
+  upCancel = false; $('rupbtn').textContent = '✕ Cancel upload'; $('rupfbtn').classList.add('hidden');
   for (let i = 0; i < todo.length && !upCancel; i++){
     const f = todo[i];
     let r;
@@ -1016,7 +1018,7 @@ async function uploadTrip(files){
     done += f.size;
   }
   try { lock && lock.release(); } catch(e){}
-  $('rupbtn').textContent = '📤 Pick photos & videos'; upXhr = null;
+  $('rupbtn').textContent = '🖼 From gallery'; $('rupfbtn').classList.remove('hidden'); upXhr = null;
   bar.style.width = '100%';
   const skipped = files.length - todo.length;
   st.textContent = upCancel ? `Cancelled – ${ok} uploaded. Pick the same files again to continue (already uploaded ones are skipped).`
@@ -1028,7 +1030,16 @@ $('rupbtn').onclick = () => {
   if (upXhr){ upCancel = true; upXhr.abort(); return; }
   $('rupfiles').value = ''; $('rupfiles').click();
 };
-$('rupfiles').onchange = () => { const fs = [...$('rupfiles').files]; if (fs.length) uploadTrip(fs); };
+$('rupfbtn').onclick = () => { $('rupfiles2').value = ''; $('rupfiles2').click(); };
+const MEDIA_RE = /\.(jpe?g|png|heic|heif|webp|mp4|mov|m4v|mts|m2ts|avi|mkv|3gp)$/i;
+function pickedFiles(input){
+  const all = [...input.files], fs = all.filter(f => MEDIA_RE.test(f.name));
+  if (all.length && !fs.length) return alert('None of those are photos or videos.');
+  if (all.length > fs.length) alert(`${all.length - fs.length} file(s) skipped – not photos or videos.`);
+  if (fs.length) uploadTrip(fs);
+}
+$('rupfiles').onchange = () => pickedFiles($('rupfiles'));
+$('rupfiles2').onchange = () => pickedFiles($('rupfiles2'));
 if (!$('rtrip').value) $('rtrip').value = rget('reel.trip');
 $('rstart').onclick = async () => {
   const folder = $('rfolder').value.trim().replace(/^"|"$/g, '');

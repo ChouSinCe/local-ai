@@ -1,6 +1,6 @@
 {
- "version": "2026.12.05-5",
- "notes": "New: Trip video can now upload photos & videos straight from your phone (\ud83d\udce4 Pick photos & videos). They are saved on the PC in D:\\Trips from phone\\<trip name>.",
+ "version": "2026.12.05-6",
+ "notes": "Trip video upload: new \ud83d\udcc1 From phone files button to browse the phone's storage (DCIM, Downloads...), next to \ud83d\uddbc From gallery.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",
