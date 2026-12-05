@@ -1,6 +1,6 @@
 {
- "version": "2026.12.05-7",
- "notes": "Trip video: title card, subtitles, background music (quieter when people talk), noise reduction, auto brightness/colour, AI-chosen opening and ending shots, varied clip lengths. Music can be uploaded from the phone too.",
+ "version": "2026.12.05-8",
+ "notes": "Trip video fixes: videos now fill the chosen length (looks at more moments when there are few videos), video times taken from camera file names (were 8 hours off), subtitles no longer overlap.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",

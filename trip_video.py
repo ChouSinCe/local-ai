@@ -274,7 +274,30 @@ def probe(path: Path):
                            "-show_format", "-show_streams", path]).stdout)
 
 
+NAME_TIME = re.compile(r"(?<!\d)(20\d{2})(\d{2})(\d{2})[_\-. ]?(\d{2})(\d{2})(\d{2})(?!\d)")
+
+
+def name_time(path: Path):
+    m = NAME_TIME.search(path.stem)
+    if not m:
+        return None
+    try:
+        return dt.datetime(*map(int, m.groups()))
+    except ValueError:
+        return None
+
+
 def video_time(info, path: Path, tz_offset):
+    t = video_time_meta(info, path, tz_offset)
+    n = name_time(path)
+    # phone / action-cam names like 20170705_070503.MOV are local time; metadata is often
+    # off by the time zone (e.g. +8 h), which puts videos in the wrong order next to photos
+    if n and tz_offset is None and abs((t - n).total_seconds()) < 15 * 3600:
+        return n
+    return t
+
+
+def video_time_meta(info, path: Path, tz_offset):
     ftags = {k.lower(): v for k, v in info.get("format", {}).get("tags", {}).items()}
     s = ftags.get("com.apple.quicktime.creationdate")   # iPhone: local time with offset
     if s:
@@ -659,7 +682,9 @@ def transcribe_clip(it, style):
                 or JUNK_TEXT.match(text)):
             continue
         out.append([round(max(0.0, s.start), 2), round(min(it["dur"], s.end + 0.3), 2), text[:120]])
-    return out
+    for a, b in zip(out, out[1:]):          # never show two lines on top of each other
+        a[1] = min(a[1], b[0])
+    return [x for x in out if x[1] - x[0] >= 0.4]
 
 
 # ------------------------------------------------------------------------ rendering
@@ -775,7 +800,10 @@ def add_subtitles(items, work: Path, style, log, stop):
             save_json(cache_path, cache)
     save_json(cache_path, cache)
     for it in clips:
-        it["subs"] = cache.get(f"{it['id']}|{it['start']}|{it['dur']}|{style['lang']}", [])
+        subs = [list(x) for x in cache.get(f"{it['id']}|{it['start']}|{it['dur']}|{style['lang']}", [])]
+        for a, b in zip(subs, subs[1:]):     # older results may overlap
+            a[1] = min(a[1], b[0])
+        it["subs"] = [x for x in subs if x[1] - x[0] >= 0.4]
 
 
 def render(plan, folder, log, stop=lambda: False, progress=lambda f: None, jobs=3):
@@ -898,8 +926,20 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
     if not photo_files and not video_files:
         raise ValueError("No photos or videos in this folder.")
 
-    few = len(video_files) <= 3          # one or a few videos: take many moments from each
-    opt["windows_per_min"], opt["max_windows"], opt["per_video"] = (6, 40, 99) if few else (3, 6, 2)
+    # how many moments to look at: enough to fill the target length from the footage there is
+    vid_secs = 0.0
+    for p in video_files:
+        try:
+            vid_secs += float(probe(p)["format"].get("duration") or 0)
+        except Exception:  # noqa
+            pass
+    photo_secs = 2.5 * len(photo_files) * 0.5          # roughly half the photos survive
+    clips_needed = max(0.0, opt["length"] - photo_secs) / 5.0
+    wpm = int(min(12, max(3, round(clips_needed * 2 / max(vid_secs / 60, 0.1)))))
+    opt["windows_per_min"], opt["max_windows"] = wpm, 40
+    opt["per_video"] = max(2, int(-(-clips_needed * 1.5 // max(1, len(video_files)))))
+    if video_files:
+        log(f"{vid_secs / 60:.1f} min of video: checking about {wpm} moments per minute")
 
     cache_path = work / "cache.json"
     cache = load_json(cache_path, {})
@@ -961,7 +1001,7 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
         check()
         k = file_key(p)
         c = cache["videos"].get(k)
-        if not (c and c.get("mode") == mode and c.get("clip_s") == opt["clip"] and c.get("win") == opt["max_windows"]):
+        if not (c and c.get("mode") == mode and c.get("clip_s") == opt["clip"] and c.get("win") == f"{opt['windows_per_min']}/{opt['max_windows']}"):
             log(f"Video {i}/{len(video_files)}: {p.name}")
             try:
                 meta = analyze_video(p, k, opt, scorer, thumbs)
@@ -970,7 +1010,8 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
             except Exception as e:  # noqa
                 log(f"  skip {p.name}: {str(e)[:200]}")
                 meta = None
-            c = {"mode": mode, "clip_s": opt["clip"], "win": opt["max_windows"], "meta": meta}
+            c = {"mode": mode, "clip_s": opt["clip"], "win": f"{opt['windows_per_min']}/{opt['max_windows']}",
+                 "meta": meta}
             cache["videos"][k] = c
             save_json(cache_path, cache)
         done_ai += 3
