@@ -1,6 +1,6 @@
 {
- "version": "2026.12.05-2",
- "notes": "New: \ud83c\udfac Trip video (left menu). Pick a trip folder; the AI picks the best photos and fun video moments and makes one highlight video you can watch and download on the phone.",
+ "version": "2026.12.05-3",
+ "notes": "Fix: Gemma \"Conversation roles must alternate\" error after a failed answer. Empty or repeated turns are now tidied before sending.",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",

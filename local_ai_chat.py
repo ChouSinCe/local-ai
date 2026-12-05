@@ -48,9 +48,45 @@ JOBS = {}
 GENS = {}   # answers being generated - kept on the PC so a phone can lock / reconnect
 
 
+def tidy_messages(msgs):
+    """Make the history safe for strict templates (Gemma, Mistral...): roles must go
+    user / assistant / user ... - drop empty turns (e.g. failed answers) and merge repeats."""
+    def parts(c):
+        if isinstance(c, list):
+            return [p for p in c if not (p.get("type") == "text" and not str(p.get("text", "")).strip())]
+        return [{"type": "text", "text": c}] if str(c or "").strip() else []
+    system = [m for m in msgs if m.get("role") == "system"]
+    out = []
+    for m in msgs:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        p = parts(m.get("content"))
+        if not p:
+            continue
+        if not out and role == "assistant":
+            continue
+        if out and out[-1]["role"] == role:
+            out[-1]["parts"] += p
+        else:
+            out.append({"role": role, "parts": p})
+    res = []
+    if system:
+        res.append({"role": "system", "content": "\n\n".join(str(m.get("content") or "") for m in system)})
+    for m in out:
+        p = m["parts"]
+        if all(x.get("type") == "text" for x in p):
+            res.append({"role": m["role"], "content": "\n\n".join(x["text"] for x in p)})
+        else:
+            res.append({"role": m["role"], "content": p})
+    return res
+
+
 def generate(gen, body):
     """Stream the answer from LM Studio into GENS on the PC, independent of the browser."""
     body["stream"] = True
+    if isinstance(body.get("messages"), list):
+        body["messages"] = tidy_messages(body["messages"])
     req = urllib.request.Request(f"{API}/chat/completions", data=json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"})
     try:
@@ -839,6 +875,8 @@ class Handler(BaseHTTPRequestHandler):
     def proxy_chat(self):
         body = self.read_json()
         body["stream"] = True
+        if isinstance(body.get("messages"), list):
+            body["messages"] = tidy_messages(body["messages"])
         req = urllib.request.Request(f"{API}/chat/completions", data=json.dumps(body).encode("utf-8"),
                                      headers={"Content-Type": "application/json"})
         self.send_response(200)
