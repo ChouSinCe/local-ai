@@ -401,7 +401,9 @@ def analyze_video(path: Path, key: str, opt, scorer: Scorer, thumbs: Path):
         starts = pick_windows(sig, clip, dur, int(min(opt.get("max_windows", 6), max(1, round(dur / 60 * per)))))
         windows = [(s, clip) for s in starts]
         wl = [float(lz[int(s * 2): int((s + clip) * 2)].mean()) if len(lz) else 0.0 for s in starts]
-    for (st, d), lzw in zip(windows, wl):
+    tick = opt.get("tick") or (lambda k, n: None)
+    for k, ((st, d), lzw) in enumerate(zip(windows, wl), 1):
+        tick(k, len(windows))
         jpegs = [j for j in (grab_frame(path, st + d * f) for f in (0.2, 0.5, 0.8)) if j]
         if not jpegs:
             continue
@@ -997,8 +999,20 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
 
     # 3. videos
     videos = []
+    total_ai = len(uniq) + max(1, int(vid_secs / 60 * opt["windows_per_min"]))
     for i, p in enumerate(video_files, 1):
         check()
+        base = done_ai
+        last_log = [0.0]
+
+        def tick(k, n, i=i, base=base):
+            if stop():
+                raise Stopped()
+            progress(0.05 + 0.75 * min(1.0, (base + k) / max(1, total_ai)))
+            if time.time() - last_log[0] > 60 or k == n:
+                last_log[0] = time.time()
+                log(f"  video {i}/{len(video_files)}: rating moment {k} of {n}")
+        opt["tick"] = tick
         k = file_key(p)
         c = cache["videos"].get(k)
         if not (c and c.get("mode") == mode and c.get("clip_s") == opt["clip"] and c.get("win") == f"{opt['windows_per_min']}/{opt['max_windows']}"):
@@ -1014,8 +1028,8 @@ def make(folder, opt, log=print, stop=lambda: False, progress=lambda f: None, ap
                  "meta": meta}
             cache["videos"][k] = c
             save_json(cache_path, cache)
-        done_ai += 3
-        progress(0.05 + 0.75 * done_ai / max(1, total_ai))
+        done_ai = base + len((c.get("meta") or {}).get("clips", [])) or base + 1
+        progress(0.05 + 0.75 * min(1.0, done_ai / max(1, total_ai)))
         if c["meta"]:
             videos.append(c["meta"])
     save_json(cache_path, cache)
