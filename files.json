@@ -1,6 +1,6 @@
 {
- "version": "2026.12.04-2",
- "notes": "New: \u2699 \u2192 LM Studio section. See what's loaded, unload all, restart the LM Studio server, load a model and download new models \u2013 all from your phone.",
+ "version": "2026.12.05-1",
+ "notes": "New: speech-to-text service for the robot (better listening using the PC). The first use downloads the speech model (~1.6 GB).",
  "files": [
   "local_ai_chat.py",
   "chat_ui.html",

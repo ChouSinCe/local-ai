@@ -440,6 +440,33 @@ def lms_job(args, label, timeout=7200):
     return jid
 
 
+# ---------- speech-to-text service (used by the robot on the Pi) ----------
+STT_MODEL_NAME = os.environ.get("LOCALAI_STT_MODEL", "large-v3-turbo")
+_STT = {"model": None, "lock": threading.Lock()}
+
+
+def stt_transcribe(wav_bytes, language="en", prompt=""):
+    import io, wave
+    import numpy as np
+    with wave.open(io.BytesIO(wav_bytes)) as w:
+        rate, ch = w.getframerate(), w.getnchannels()
+        a = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+    if ch > 1:
+        a = a.reshape(-1, ch).mean(axis=1)
+    if rate != 16000 and len(a):
+        a = np.interp(np.linspace(0, len(a), int(len(a) * 16000 / rate), endpoint=False),
+                      np.arange(len(a)), a).astype(np.float32)
+    with _STT["lock"]:
+        if _STT["model"] is None:
+            from faster_whisper import WhisperModel
+            log(f"Loading speech model {STT_MODEL_NAME} (first time downloads it)...")
+            _STT["model"] = WhisperModel(STT_MODEL_NAME, device="cpu", compute_type="int8",
+                                         cpu_threads=max(2, (os.cpu_count() or 4) - 2))
+        segs, _ = _STT["model"].transcribe(a, language=language or None, beam_size=3, vad_filter=True,
+                                           initial_prompt=prompt or None, condition_on_previous_text=False)
+        return " ".join(s.text.strip() for s in segs).strip()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -497,6 +524,19 @@ class Handler(BaseHTTPRequestHandler):
 
     # ----- POST -----
     def do_POST(self):
+        if self.path.startswith("/api/transcribe"):
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            n = int(self.headers.get("Content-Length", 0))
+            if not n or n > 20_000_000:
+                return self.send(400, {"error": "send a WAV file (max 20 MB)"})
+            data = self.rfile.read(n)
+            t0 = time.time()
+            try:
+                text = stt_transcribe(data, (q.get("lang") or ["en"])[0], (q.get("prompt") or [""])[0])
+            except Exception as e:  # noqa
+                return self.send(200, {"ok": False, "error": str(e)})
+            return self.send(200, {"ok": True, "text": text, "seconds": round(time.time() - t0, 2), "model": STT_MODEL_NAME})
         if self.path == "/api/update/apply":
             try:
                 res = apply_update()
